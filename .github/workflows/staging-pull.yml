@@ -1,12 +1,19 @@
 name: Staging Pull
 
 # Pulls staging packages from an OCI registry (ghcr) and uploads each set as a deps artifact
-# (the packages + manifest.json) for a build to consume.
+# (the packages + manifest.json, and staging-meta.json for an artifact of one package) for a build
+# to consume.
 #
 # Which packages is the staging-check action's answer: references, path@digest, to the packages
 # whose annotations match the request, from the newest index of each package that has any. This
 # workflow only downloads them. Two packages in one artifact may not share a file name -- they
 # would clobber each other in the dir, so that fails loudly.
+#
+# staging-push turns a staging's staging-meta.json into the package's com.opendaq.* annotations
+# and pushes the payload alone. An artifact of one package gets its staging-meta.json back, beside
+# the payload, rebuilt from the package manifest's annotations by .github/scripts/staging_meta.py,
+# so that it reads as the artifact its stage uploaded (a check that reads staging-meta.json takes
+# either). An artifact of several packages gets none: one staging-meta.json could not tell whose.
 #
 # One matrix job per entry uploads one artifact, so a build consumes its own deps by name. An
 # entry whose artifact the run has already, uploaded by another job, is skipped: nothing is pulled;
@@ -122,6 +129,8 @@ jobs:
                       sys.exit(f"::error::failed to pull {package['path']}\n{run.stderr}")
                   for file in json.loads(run.stdout)["files"]:
                       name = os.path.basename(file["path"])
+                      if name == "staging-meta.json":
+                          sys.exit(f"::error::{package['path']} is a staging-meta.json, which the next step writes")
                       if os.path.exists(os.path.join(out, name)):
                           sys.exit(f"::error::two packages share the file name {name!r}")
                       shutil.move(file["path"], os.path.join(out, name))
@@ -133,6 +142,11 @@ jobs:
           # nothing pulled -> no artifact, so a consumer sees the dependency as absent
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"pulled={len(pulled)}\n")
+
+      # A pull of one package gets its staging-meta.json back, from the package's annotations
+      - name: Rebuild the staging-meta.json
+        if: steps.skip.outputs.resolved != 'true' && steps.pull.outputs.pulled != '0'
+        run: python3 .openDAQ-CI/.github/scripts/staging_meta.py out
 
       - name: Upload the staging artifact
         if: steps.skip.outputs.resolved != 'true' && steps.pull.outputs.pulled != '0'

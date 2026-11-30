@@ -130,7 +130,8 @@ jobs:
               return f"{prefix}-" + hashlib.sha256("\n".join(sorted(f"{key}={annotations[key]}" for key in keys)).encode()).hexdigest()
 
           def flatten(meta, prefix="com.opendaq"):
-              """staging-meta.json as annotations: nested keys joined by dots, empty values left out."""
+              """staging-meta.json as annotations: nested keys joined by dots, empty values left out.
+              .github/scripts/staging_meta.py's unflatten undoes it by the meta's shape: keep the two in step."""
               out = {}
               for key, value in meta.items():
                   if isinstance(value, dict):

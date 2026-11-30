@@ -7,7 +7,8 @@ name: Test Staging CI
 #            several component packages from one build is the multi-package check (Story 1.10).
 #   consume  pulls hello-core back from ghcr and builds hello-module against it, with no push
 #            (empty staging-push -> the `stage` facade stops after the build). The module needs
-#            the core only through the registry -- the build-once / consume path.
+#            the core only through the registry -- the build-once / consume path. pulled-meta
+#            compares the staging-meta.json the pull rebuilt with the one publish staged.
 #   check    resolves what publish pushed with the staging-check action: by revision, by the
 #            core a module was built against, and what is not there.
 #
@@ -129,6 +130,52 @@ jobs:
           { "match-jobs": ["macos-26-x86_64-*"],     "artifacts": [{ "name": "dep-core-macos-26-x86_64-*", "dir": "staging-deps" }] },
           { "match-jobs": ["macos-26-armv8-*"],      "artifacts": [{ "name": "dep-core-macos-26-armv8-*", "dir": "staging-deps" }] }
         ]
+
+  # A pulled staging comes with its staging-meta.json again, rebuilt from the package's annotations:
+  # the hello-core consume pulled for one job is the one publish staged for it, beside its payload,
+  # with the same keys and values (the push leaves empty values out, and annotations are strings).
+  pulled-meta:
+    needs: [publish, consume]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the staged and the pulled hello-core
+        uses: actions/download-artifact@v7
+        with:
+          pattern: '{hello-staging,dep-core}-ubuntu-22.04-x86_64-ninja-gcc-release'
+          path: artifacts
+
+      - name: Assert the pulled staging-meta.json
+        shell: python3 {0}
+        run: |
+          import json, pathlib, sys
+
+          JOB = "ubuntu-22.04-x86_64-ninja-gcc-release"
+          staged = pathlib.Path("artifacts", f"hello-staging-{JOB}", "core")
+          pulled = pathlib.Path("artifacts", f"dep-core-{JOB}")
+
+          def strings(meta):
+              """The meta as staging-push publishes it: empty values left out, every value a string."""
+              if isinstance(meta, dict):
+                  return {k: s for k, v in meta.items() if (s := strings(v)) not in (None, "", {})}
+              return None if meta is None else str(meta)
+
+          original = json.loads((staged / "staging-meta.json").read_text())
+          files = sorted(p.name for p in pulled.iterdir())
+          rebuilt = json.loads((pulled / "staging-meta.json").read_text()) if (pulled / "staging-meta.json").is_file() else {}
+          print("staged:", json.dumps(original, indent=2), "pulled:", files, json.dumps(rebuilt, indent=2), sep="\n")
+
+          checks = {
+              "the pull keeps one payload, its manifest.json and a staging-meta.json":
+                  len([f for f in files if f.endswith(".tar.gz")]) == 1 and {"manifest.json", "staging-meta.json"} <= set(files),
+              "the rebuilt meta is the staged one":       strings(rebuilt) == strings(original),
+              "the schema is a number again":             rebuilt.get("schema") == original.get("schema"),
+              "the package's dotted keys stay whole":     all(k in rebuilt.get("package", {}) for k in original.get("package", {})
+                                                              if original["package"][k] not in (None, "")),
+          }
+          for what, ok in checks.items():
+              print(("ok   " if ok else "FAIL ") + what)
+          if not all(checks.values()):
+              sys.exit("::error::staging-pull rebuilt the wrong staging-meta.json")
 
   # An optional dependency that resolves to nothing: the pull warns instead of failing and
   # uploads no artifact, and the build goes on without it -- here the umbrella build, which
@@ -267,7 +314,7 @@ jobs:
   # An hour of retention keeps what a concurrent run may still be pulling, and exercises the
   # cleanup on the way.
   cleanup:
-    needs: [publish, consume, consume-optional, check]
+    needs: [publish, consume, pulled-meta, consume-optional, check]
     if: always()
     permissions:
       packages: write
