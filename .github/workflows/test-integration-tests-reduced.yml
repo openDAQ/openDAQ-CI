@@ -1,0 +1,78 @@
+name: Test Integration Tests Reduced CI
+
+# Calls integration_tests_reduced.yml as a core or module repository would: this repository's entry point to the
+# reduced integration tests, on a pull request that changes either file or by hand. test-integration-tests.yml does the
+# same for integration-tests.yml; the two run apart, each on a change of its own files.
+#
+# The default commits, fixed so that a run of this repository tests this repository, are the newest combination the
+# layers' own stage.yml have staged together, with warnings as errors, on every platform: core main 0da5c6d, with the
+# stage preset of #1377 (the test utilities, native streaming and the reference modules on); OpcUaModules main
+# 4cf5a9e (#45), built against it; LTStreamingModulesModern main 7d9e506, after #37, built against it.
+# openDAQ-bundle's scheduled run of 2026-11-30 (46365685036) bundled these three, so a run finds that bundle and takes
+# its stagings while openDAQ-bundle keeps them (90 days); after, it pulls them from ghcr, where the layers' own
+# stage.yml pushed them. Either way the test job gives them their staging-meta.json back from the registry, with this
+# run's GITHUB_TOKEN. integration_tests_reduced.yml takes the heads of the main branches for the inputs left empty.
+#
+# By hand, bundle-run tests the stagings of that openDAQ-bundle run. The default commits are then left out: a commit
+# left empty is taken from the run's stagings, one that is given has to match. reuse-bundle: false stages all three in
+# the run (Ubuntu x64 only), whatever bundle or registry has them.
+#
+# The checks this adds to a pull request: Reduced / Stagings, Reduced / Stage <layer> (one each, skipped, or two, Generate
+# and the build, for one the run stages) and Reduced / Integration tests: 5 to 8. This repository's other test
+# workflows add their own on every pull request here; a core or module repository's pull request shows these alone.
+#
+# GitHub offers "Run workflow" for a workflow on the default branch; on another branch, once its pull request has run
+# it, by the API: gh workflow run test-integration-tests-reduced.yml --ref <branch> -f opendaq=<commit>
+on:
+  pull_request:
+    paths:
+      - .github/workflows/integration_tests_reduced.yml
+      - .github/workflows/test-integration-tests-reduced.yml
+      - .github/scripts/staging_meta.py
+  workflow_dispatch:
+    inputs:
+      opendaq:
+        description: "openDAQ: a commit, branch or tag (empty: core main 0da5c6d, or with bundle-run its staging's)"
+        type: string
+        default: ''
+      opcua-modules:
+        description: "OpcUaModules: a commit, branch or tag (empty: main 4cf5a9e, or with bundle-run its staging's)"
+        type: string
+        default: ''
+      lt-streaming-modules:
+        description: >-
+          LTStreamingModulesModern: a commit, branch or tag (empty: main 7d9e506, or with bundle-run its staging's)
+        type: string
+        default: ''
+      bundle-run:
+        description: "The ID of an openDAQ-bundle run whose stagings to test (empty: the bundle of the commits)"
+        type: string
+        default: ''
+      reuse-bundle:
+        description: "Take the stagings of an earlier bundle, or from ghcr, when there are (off: stage all three here)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  integration-tests:
+    name: Reduced
+    permissions:
+      contents: read
+      actions: read       # earlier bundles, and the stagings, by the API
+      packages: read      # the stagings in ghcr
+    uses: ./.github/workflows/integration_tests_reduced.yml
+    with:
+      opendaq: ${{ inputs.opendaq || (!inputs.bundle-run && '0da5c6d3109381f11288c4c7e926009b6d5f8141' || '') }}
+      opcua-modules: >-
+        ${{ inputs.opcua-modules || (!inputs.bundle-run && '4cf5a9e1e0d3decd1e56c7f8bea6ba6b60421cf8' || '') }}
+      lt-streaming-modules: >-
+        ${{ inputs.lt-streaming-modules || (!inputs.bundle-run && '7d9e506f67f070211d20a13503ce79efd3c8369d' || '') }}
+      bundle-run: ${{ inputs.bundle-run || '' }}
+      reuse-bundle: ${{ github.event_name != 'workflow_dispatch' || inputs.reuse-bundle }}
