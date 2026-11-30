@@ -9,13 +9,17 @@ name: Test Integration Tests Reduced CI
 # stage preset of #1377 (the test utilities, native streaming and the reference modules on); OpcUaModules main
 # 4cf5a9e (#45), built against it; LTStreamingModulesModern main 7d9e506, after #37, built against it.
 # openDAQ-bundle's scheduled run of 2026-11-30 (46365685036) bundled these three, so a run finds that bundle and takes
-# its stagings, while openDAQ-bundle keeps them (90 days), and calls bundle.yml itself after. Its stagings were pulled
-# from ghcr: the test job gives them their staging-meta.json back from the registry, with this run's GITHUB_TOKEN.
-# integration_tests_reduced.yml takes the heads of the main branches for the inputs left empty.
+# its stagings while openDAQ-bundle keeps them (90 days); after, it pulls them from ghcr, where the layers' own
+# stage.yml pushed them. Either way the test job gives them their staging-meta.json back from the registry, with this
+# run's GITHUB_TOKEN. integration_tests_reduced.yml takes the heads of the main branches for the inputs left empty.
 #
 # By hand, bundle-run tests the stagings of that openDAQ-bundle run. The default commits are then left out: a commit
-# left empty is taken from the run's stagings, one that is given has to match. reuse-bundle: false calls bundle.yml in
-# the run whatever bundle of the commits there is.
+# left empty is taken from the run's stagings, one that is given has to match. reuse-bundle: false stages all three in
+# the run (Ubuntu x64 only), whatever bundle or registry has them.
+#
+# The checks this adds to a pull request: Reduced / Stagings, Reduced / Stage <layer> (one each, skipped, or two, Generate
+# and the build, for one the run stages) and Reduced / Integration tests: 5 to 8. This repository's other test
+# workflows add their own on every pull request here; a core or module repository's pull request shows these alone.
 #
 # GitHub offers "Run workflow" for a workflow on the default branch; on another branch, once its pull request has run
 # it, by the API: gh workflow run test-integration-tests-reduced.yml --ref <branch> -f opendaq=<commit>
@@ -45,7 +49,7 @@ on:
         type: string
         default: ''
       reuse-bundle:
-        description: "Take the stagings of an earlier bundle of the same commits when there is one (off: bundle here)"
+        description: "Take the stagings of an earlier bundle, or from ghcr, when there are (off: stage all three here)"
         type: boolean
         default: true
 
@@ -62,7 +66,7 @@ jobs:
     permissions:
       contents: read
       actions: read       # earlier bundles, and the stagings, by the API
-      packages: write     # asked for by bundle.yml's stage and push jobs, which push nothing from here
+      packages: read      # the stagings in ghcr
     uses: ./.github/workflows/integration_tests_reduced.yml
     with:
       opendaq: ${{ inputs.opendaq || (!inputs.bundle-run && '0da5c6d3109381f11288c4c7e926009b6d5f8141' || '') }}

@@ -1,54 +1,56 @@
 name: Integration Tests (reduced)
 
-# openDAQ's integration tests against one combination of the core and the modules the tests load, as
-# integration-tests.yml runs them, with fewer jobs: the stagings come from one bundle of openDAQ-bundle's bundle.yml,
-# its five platforms, of which the tests take one, Ubuntu x64 (BUILD_JOB), once; the test is one job, whose steps are
-# the phases, and it is the caller's one check. A caller tries this by calling integration_tests_reduced.yml instead
-# of integration-tests.yml; its inputs are the commits as there.
+# openDAQ's integration tests against one combination of the core and the modules the tests load, for one platform,
+# Ubuntu x64 (BUILD_JOB), with few checks: 5 to 8 in the caller's pull request, where integration-tests.yml shows
+# dozens. The test is one job, whose steps are the phases, and it is the caller's one check. A caller tries this by
+# calling integration_tests_reduced.yml instead of integration-tests.yml; its inputs are the commits as there.
 #
-#   caller (a core or module repository)
+#   caller (a core or module repository)                                                      checks
 #    └─ integration_tests_reduced.yml
-#         ├─ revisions          the commits, in full, and the bundle that has them: an earlier one, or none
-#         ├─ bundle             none earlier: openDAQ-bundle's bundle.yml, called, in this run (every platform)
-#         └─ integration-tests  the one check, its steps the phases:
-#              Jobs before              fails, naming it, when the commits were not resolved or the bundle did not run
-#              Stagings                 the bundle's three stagings of BUILD_JOB, each into stagings/<artifact>; a
-#                                       pulled one gets its staging-meta.json back from the registry
-#              Staging check            Integration-tests' check of them: the commits, the triplet, the core
-#              Integration test build   Integration-tests at IT_REF: the stagings extracted, the test apps configured
-#                                       and built against them
-#              Integration test         ctest
-#              Publish results          annotations, summary, the test results artifact
+#         ├─ stagings                     the commits in full, and their stagings of BUILD_JOB: an    1
+#         │                               earlier bundle's, or pulled from ghcr into this run
+#         ├─ stage-opendaq                one missing: staged in this run, BUILD_JOB only (Generate   1, or 2 when
+#         ├─ stage-opcua-modules            and the build: reusable.yml's two jobs), as the layer's     it stages
+#         ├─ stage-lt-streaming-modules     own stage.yml stages it, against the core of this run    (each)
+#         └─ integration-tests            the one check, its steps the phases:                        1
+#              Jobs before                 fails, naming it, when the stagings could not be had
+#              Stagings                    the three stagings, each into stagings/<artifact>; a pulled one gets its
+#                                          staging-meta.json back from the registry
+#              Staging check               Integration-tests' check of them: the commits, the triplet, the core
+#              Integration test build      Integration-tests at IT_REF: the stagings extracted, the test apps
+#                                          configured and built against them
+#              Integration test            ctest
+#              Publish results             annotations, summary, the test results artifact
 #
-# The bundle of the commits, the first found of:
+# The stagings, the first found of:
 #   bundle-run (input)    that run of openDAQ-bundle
-#   an earlier run here   a run of this workflow, in the caller's repository, that bundled the same commits: it left
-#                         an artifact integration-tests-bundle-<key> (key: of the commits and BUILD_JOB) once they
-#                         passed the staging check. The newest whose three stagings are still there
+#   an earlier run here   a run of this workflow, in the caller's repository, that had the stagings of the same commits
+#                         in it: it left an artifact integration-tests-bundle-<key> (key: of the commits and BUILD_JOB)
+#                         once they passed the staging check. The newest whose three stagings are still there
 #   openDAQ-bundle        one of its last LOOK_BACK finished runs of bundle.yml (its Monday schedule of every layer's
 #                         main, or by hand) that bundled the same three commits, as its Resolve revisions job's log
-#                         names them, and whose three stagings are still there. Read with this run's GITHUB_TOKEN
-#                         (openDAQ-bundle is public); when it cannot, nothing is found there
-#   this run              none found (or reuse-bundle: false): bundle.yml@main, called; the test job waits for the
-#                         whole bundle, every platform and the installers (1 to 2.5 hours), and tests also when a
-#                         part of it failed that is not BUILD_JOB's stagings. Nothing is pushed: bundle.yml pushes from
-#                         openDAQ-bundle alone
-# Nothing here needs a token beyond GITHUB_TOKEN.
+#                         names them, and whose three stagings are still there
+#   this run              each staging as openDAQ-bundle's bundle.yml gets it, for BUILD_JOB alone: pulled from
+#                         ghcr.io/openDAQ/staging when the registry has it (by its commit and triplet, a module's by the
+#                         core it was built against too), in the stagings job; staged by its stage job when not. The
+#                         stage jobs build what the layers' stage.yml build for BUILD_JOB (their recipes, their
+#                         warnings as errors), calling reusable.yml themselves: a layer's stage.yml would add a dozen
+#                         checks, its pulls of every platform among them. No installers, no other platform: those are
+#                         bundle.yml's, which this does not call (dozens of checks of its own)
+# reuse-bundle: false takes none earlier and pulls nothing: the three are staged in this run. Nothing needs a token
+# beyond GITHUB_TOKEN, and nothing is pushed.
 #
-# bundle.yml pulls a staging the registry has (ghcr.io/openDAQ/staging) and stages the rest. A pulled staging comes
-# without its staging-meta.json, which the staging check needs, until bundle.yml pulls with an openDAQ-CI v4 that
-# rebuilds it; the test job rebuilds it meanwhile, with .github/scripts/staging_meta.py from the registry, as the
-# bundle's pull did, with this run's GITHUB_TOKEN (packages: read).
+# A pulled staging comes without its staging-meta.json, which the staging check needs (staging-push turns it into the
+# package's annotations): .github/scripts/staging_meta.py rebuilds it from the registry, for the pulls here and for
+# the stagings of a bundle that pulled them, until bundle.yml pulls with an openDAQ-CI v4 that does it itself.
 #
 # The test job repeats for BUILD_JOB what Integration-tests' integration-tests-prebuilt.yml and reusable.yml do
 # ("as integration-tests-prebuilt.yml", "as reusable.yml"; checked against Integration-tests e5c3e2e and reusable.yml
 # at de9b9c6): it drifts from them unless Integration-tests ships it as a composite action or a script this job runs.
 #
-# A caller grants "contents: read", "actions: read" (the bundles of earlier runs, and the stagings of this one, by the
-# API) and "packages: write" (asked for by bundle.yml's stage and push jobs, which push nothing from here; GitHub
-# checks it when the run starts, also when the bundle is found). It calls this once per run, from a run that uploads
-# no <staging>-staging-*, package-* or integration-tests-* artifacts of its own. Concurrency and run-name are the
-# caller's.
+# A caller grants "contents: read", "actions: read" (earlier runs, and the stagings, by the API) and "packages: read"
+# (ghcr). It calls this once per run, from a run that uploads no <staging>-staging-* or integration-tests-* artifacts
+# of its own. Concurrency and run-name are the caller's.
 on:
   workflow_call:
     inputs:
@@ -66,11 +68,12 @@ on:
         type: string
         default: ''
       bundle-run:
-        description: "The ID of an openDAQ-bundle run whose stagings are tested (empty: the bundle of the commits)"
+        description: "The ID of an openDAQ-bundle run whose stagings are tested (empty: the stagings of the commits)"
         type: string
         default: ''
       reuse-bundle:
-        description: "Take the stagings of an earlier bundle of the same commits when there is one (false: bundle here)"
+        description: >-
+          Take the stagings of an earlier bundle, or from ghcr, when there are (false: stage all three in this run)
         type: boolean
         default: true
     outputs:
@@ -87,6 +90,7 @@ permissions:
 env:
   BUNDLE_REPOSITORY: openDAQ/openDAQ-bundle
   LOOK_BACK: 30                                 # openDAQ-bundle's finished runs looked through for the bundle
+  REGISTRY: ghcr.io/openDAQ/staging             # bundle.yml's: ghcr.io/openDAQ/staging/<staging>
   IT_REPOSITORY: openDAQ/Integration-tests
   IT_REF: Prebuild-stagings                     # e5c3e2e; a tag at the release
   # The bundle's platform the tests take (its JOBS: the reusable.yml job, Ubuntu 22.04 x86_64 in an ubuntu:22.04
@@ -96,25 +100,30 @@ env:
   CMAKE_VERSION: 4.3.2                          # reusable.yml's
 
 jobs:
-  # The commits in full, as the stagings name them, and the bundle of them. With bundle-run, a commit left empty stays
-  # empty: the staging check takes it from the run's stagings
-  revisions:
-    name: Revisions
+  # The commits in full, as the stagings name them, and their stagings (see the header). With bundle-run, a commit
+  # left empty stays empty: the staging check takes it from the run's stagings
+  stagings:
+    name: Stagings
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
+      packages: read
     outputs:
       revisions: ${{ steps.revisions.outputs.revisions }}
       opendaq: ${{ steps.revisions.outputs.opendaq }}
       opcua-modules: ${{ steps.revisions.outputs.opcua-modules }}
       lt-streaming-modules: ${{ steps.revisions.outputs.lt-streaming-modules }}
+      job: ${{ steps.revisions.outputs.job }}
+      include-jobs: ${{ steps.revisions.outputs.include-jobs }}
       marker: ${{ steps.revisions.outputs.marker }}
       source: ${{ steps.bundle.outputs.source }}
       repository: ${{ steps.bundle.outputs.repository }}
       run-id: ${{ steps.bundle.outputs.run-id }}
       found: ${{ steps.bundle.outputs.found }}
+      pulled: ${{ steps.pull.outputs.pulled }}
+      missing: ${{ steps.pull.outputs.missing }}
     steps:
       - name: Version resolution
         id: revisions
@@ -124,6 +133,7 @@ jobs:
         run: |
           import hashlib, json, os, re, subprocess, sys
 
+          JOB = os.environ["BUILD_JOB"]
           REPOSITORIES = {"opendaq": "openDAQ", "opcua-modules": "OpcUaModules",
                           "lt-streaming-modules": "LTStreamingModulesModern"}
 
@@ -153,19 +163,21 @@ jobs:
               print(f"{staging}: {given} -> {revisions[staging] or '-'}")
           print("::endgroup::")
 
-          # the name of the artifact a run that bundled these commits leaves, for a later run to find it by
+          # the name of the artifact a run that had the stagings of these commits leaves, for a later run to find
           key = hashlib.sha256("\n".join([f"{s}={sha}" for s, sha in revisions.items()]
-                                         + [f"job={os.environ['BUILD_JOB']}"]).encode()).hexdigest()[:20]
+                                         + [f"job={JOB}"]).encode()).hexdigest()[:20]
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"revisions={json.dumps(revisions)}\n")
               for staging, sha in revisions.items():
                   f.write(f"{staging}={sha}\n")
+              f.write(f"job={JOB}\n")
+              f.write(f"include-jobs={json.dumps([JOB])}\n")
               f.write(f"marker={'' if bundle_run else f'integration-tests-bundle-{key}'}\n")
               f.write(f"bundle-run={bundle_run}\n")
 
-      # The bundle whose stagings the test job takes (see the header): source bundle-run, reuse (an earlier bundle,
-      # here or in openDAQ-bundle) or bundle (this run's, the next job). An API call that fails finds nothing, but for
-      # bundle-run, which has to be there
+      # Where the test job takes the stagings from: source bundle-run, reuse (an earlier run, here or in
+      # openDAQ-bundle) or run (this one: pulled from ghcr below, or staged by the stage jobs). An API call that fails
+      # finds nothing, but for bundle-run, which has to be there
       - name: Find the bundle
         id: bundle
         shell: python3 {0}
@@ -259,34 +271,206 @@ jobs:
               if matched:
                   found("reuse", BUNDLE, matched, f"{BUNDLE} run {matched}")
 
-          print("No bundle of these commits: bundle.yml is called in this run")
+          # none: this run's, as bundle.yml asks the registry for them, for BUILD_JOB alone
+          print("No earlier bundle of these commits: the stagings of this run")
+          wanted = []
+          for staging, sha in revisions.items():
+              annotations = {"org.opencontainers.image.revision": sha, "com.opendaq.package.triplet": os.environ["TRIPLET"]}
+              if staging != "opendaq":
+                  annotations["com.opendaq.dependencies.opendaq.revision"] = revisions["opendaq"]
+              wanted.append({"artifact": f"{staging}-staging-{JOB}", "packages": [
+                  {"path": f"{os.environ['REGISTRY']}/{staging}", "annotations": annotations, "optional": True}]})
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write(f"source=bundle\nrepository={here}\nrun-id={this_run}\nfound=this run\n")
+              f.write(f"source=run\nrepository={here}\nrun-id={this_run}\nfound=this run\n")
+              f.write(f"wanted={json.dumps(wanted)}\n")
 
-  # No bundle of the commits found: openDAQ-bundle's bundle.yml, at the commits resolved here, given in full so that
-  # it bundles exactly the ones the test job checks for; MQTTStreamingModule and ASAM-CMP-Modules, which the tests do
-  # not load, left out. Every platform of the bundle and its installers; the test job takes BUILD_JOB's stagings
-  bundle:
-    name: Bundle
-    needs: revisions
-    if: needs.revisions.outputs.source == 'bundle'
+      - name: Registry (openDAQ-CI)
+        if: steps.bundle.outputs.source == 'run' && inputs.reuse-bundle
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .openDAQ-CI
+
+      # Which of the three the registry has; optional each, so a missing one is a warning
+      - name: Registry
+        id: registry
+        if: steps.bundle.outputs.source == 'run' && inputs.reuse-bundle
+        uses: ./.openDAQ-CI/.github/actions/staging-check
+        with:
+          packages: ${{ steps.bundle.outputs.wanted }}
+
+      # Those the registry has, each into pulled/<artifact> as staging-pull.yml lays it out (the payload and
+      # manifest.json), with its staging-meta.json rebuilt; the rest is missing, for the stage jobs
+      - name: Registry (pull)
+        id: pull
+        if: steps.bundle.outputs.source == 'run'
+        shell: python3 {0}
+        env:
+          REVISIONS: ${{ steps.revisions.outputs.revisions }}
+          RESOLVED: ${{ steps.registry.outputs.resolved }}
+        run: |
+          import json, os, pathlib, subprocess, sys
+
+          job = os.environ["BUILD_JOB"]
+          found = {entry["artifact"]: entry["packages"] for entry in json.loads(os.environ["RESOLVED"] or "[]")
+                   if entry["packages"]}
+          pulled, missing = [], []
+          for staging in json.loads(os.environ["REVISIONS"]):
+              artifact = f"{staging}-staging-{job}"
+              if artifact not in found:
+                  missing.append(staging)
+                  continue
+              out = pathlib.Path("pulled", artifact)
+              out.mkdir(parents=True)
+              listed = []
+              for package in found[artifact]:
+                  run = subprocess.run(["oras", "pull", package["path"], "-o", str(out), "--format", "json"],
+                                       capture_output=True, text=True)
+                  if run.returncode != 0:
+                      sys.exit(f"::error::failed to pull {package['path']}\n{run.stderr}")
+                  for file in json.loads(run.stdout)["files"]:
+                      listed.append({"path": package["path"], "title": os.path.basename(file["path"]),
+                                     "digest": file["digest"]})
+                      print(f"pulled {package['path']} -> {out}/{os.path.basename(file['path'])}")
+              (out / "manifest.json").write_text(json.dumps(listed, indent=2))
+              if subprocess.run([sys.executable, ".openDAQ-CI/.github/scripts/staging_meta.py", str(out)]).returncode:
+                  sys.exit(1)
+              pulled.append(staging)
+
+          print(f"Pulled from the registry: {', '.join(pulled) or 'none'}; staged in this run: {', '.join(missing) or 'none'}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"pulled={json.dumps(pulled)}\nmissing={json.dumps(missing)}\n")
+
+      - name: Registry (upload the core)
+        if: contains(fromJSON(steps.pull.outputs.pulled || '[]'), 'opendaq')
+        uses: actions/upload-artifact@v7
+        with:
+          name: opendaq-staging-${{ env.BUILD_JOB }}
+          path: pulled/opendaq-staging-${{ env.BUILD_JOB }}
+          if-no-files-found: error
+
+      - name: Registry (upload OpcUaModules)
+        if: contains(fromJSON(steps.pull.outputs.pulled || '[]'), 'opcua-modules')
+        uses: actions/upload-artifact@v7
+        with:
+          name: opcua-modules-staging-${{ env.BUILD_JOB }}
+          path: pulled/opcua-modules-staging-${{ env.BUILD_JOB }}
+          if-no-files-found: error
+
+      - name: Registry (upload LTStreamingModulesModern)
+        if: contains(fromJSON(steps.pull.outputs.pulled || '[]'), 'lt-streaming-modules')
+        uses: actions/upload-artifact@v7
+        with:
+          name: lt-streaming-modules-staging-${{ env.BUILD_JOB }}
+          path: pulled/lt-streaming-modules-staging-${{ env.BUILD_JOB }}
+          if-no-files-found: error
+
+  # A missing core, as openDAQ's stage.yml stages it for BUILD_JOB (its stage preset, its packages; not its installer)
+  stage-opendaq:
+    name: Stage openDAQ
+    needs: stagings
+    if: contains(fromJSON(needs.stagings.outputs.missing || '[]'), 'opendaq')
     permissions:
       contents: read
-      packages: write     # asked for by bundle.yml's stage and push jobs; neither pushes from here
-    uses: openDAQ/openDAQ-bundle/.github/workflows/bundle.yml@main
+    uses: ./.github/workflows/reusable.yml
     with:
-      opendaq: ${{ needs.revisions.outputs.opendaq }}
-      opcua-modules: ${{ needs.revisions.outputs.opcua-modules }}
-      lt-streaming-modules: ${{ needs.revisions.outputs.lt-streaming-modules }}
-      exclude-stagings: mqtt-module;asam-cmp-modules
+      repository: openDAQ/openDAQ
+      ref: ${{ needs.stagings.outputs.opendaq }}
+      include-jobs: ${{ needs.stagings.outputs.include-jobs }}
+      upload-pattern: opendaq-*
+      timeout: '[{"timeout-minutes": 180}]'
+      cmake-presets: '[{"configure-preset": "stage"}]'
+      packages: >-
+        [
+          {
+            "match-jobs": ["ubuntu-*"],
+            "apt-install": ["libx11-dev", "libxi-dev", "libxcursor-dev", "libxrandr-dev", "libgl-dev", "libudev-dev", "libfreetype6-dev"]
+          }
+        ]
+      cpack-presets: '[{"stagings": [{"name": "core"}]}]'
+
+  # A missing OpcUaModules, as its stage.yml stages it for BUILD_JOB, against the core of this run (pulled or staged)
+  stage-opcua-modules:
+    name: Stage OpcUaModules
+    needs: [stagings, stage-opendaq]
+    if: >-
+      always() && needs.stagings.result == 'success'
+      && !contains(fromJSON('["failure", "cancelled"]'), needs.stage-opendaq.result)
+      && contains(fromJSON(needs.stagings.outputs.missing || '[]'), 'opcua-modules')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable.yml
+    with:
+      repository: openDAQ/OpcUaModules
+      ref: ${{ needs.stagings.outputs.opcua-modules }}
+      include-jobs: ${{ needs.stagings.outputs.include-jobs }}
+      upload-pattern: opcua-modules-*
+      timeout: '[{"timeout-minutes": 180}]'
+      packages: >-
+        [
+          {
+            "artifacts": [{"name": "opendaq-staging-${{ needs.stagings.outputs.job }}", "dir": "staging-deps"}]
+          }
+        ]
+      cmake-presets: >-
+        [
+          {
+            "configure-preset": "stage",
+            "cache-variables": {
+              "CMAKE_PREFIX_PATH": "${sourceDir}/staging-deps;${sourceDir}/staging-deps/opt/opendaq",
+              "CPACK_OPENDAQ_META_FIELDS": "dependencies/opendaq/revision=${{ needs.stagings.outputs.opendaq }}"
+            }
+          }
+        ]
+      cpack-presets: '[{"stagings": [{"name": "opcua"}]}]'
+
+  # A missing LTStreamingModulesModern, as its stage.yml stages it for BUILD_JOB, against the core of this run
+  stage-lt-streaming-modules:
+    name: Stage LTStreamingModulesModern
+    needs: [stagings, stage-opendaq]
+    if: >-
+      always() && needs.stagings.result == 'success'
+      && !contains(fromJSON('["failure", "cancelled"]'), needs.stage-opendaq.result)
+      && contains(fromJSON(needs.stagings.outputs.missing || '[]'), 'lt-streaming-modules')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable.yml
+    with:
+      repository: openDAQ/LTStreamingModulesModern
+      ref: ${{ needs.stagings.outputs.lt-streaming-modules }}
+      include-jobs: ${{ needs.stagings.outputs.include-jobs }}
+      upload-pattern: lt-streaming-modules-*
+      timeout: '[{"timeout-minutes": 180}]'
+      packages: >-
+        [
+          {
+            "artifacts": [{"name": "opendaq-staging-${{ needs.stagings.outputs.job }}", "dir": "staging-deps"}]
+          },
+          {
+            "match-jobs": ["ubuntu-*"],
+            "apt-install": ["libssl-dev"]
+          }
+        ]
+      cmake-presets: >-
+        [
+          {
+            "configure-preset": "stage",
+            "cache-variables": {
+              "CMAKE_PREFIX_PATH": "${sourceDir}/staging-deps;${sourceDir}/staging-deps/opt/opendaq",
+              "CPACK_OPENDAQ_META_FIELDS": "dependencies/opendaq/revision=${{ needs.stagings.outputs.opendaq }}"
+            }
+          }
+        ]
+      cpack-presets: '[{"stagings": [{"name": "lt-streaming"}]}]'
 
   # The caller's one check: it runs whatever happened before it, and fails naming what did not succeed
   integration-tests:
     name: Integration tests
-    needs: [revisions, bundle]
+    needs: [stagings, stage-opendaq, stage-opcua-modules, stage-lt-streaming-modules]
     if: ${{ !cancelled() }}
-    # bundle.yml's stagings of BUILD_JOB are built in an ubuntu:22.04 container (gcc 11, glibc 2.35); the ubuntu-22.04
-    # image has the same, with sudo and Python for the steps below
+    # The stagings of BUILD_JOB are built in an ubuntu:22.04 container (gcc 11, glibc 2.35); the ubuntu-22.04 image has
+    # the same, with sudo and Python for the steps below
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     permissions:
@@ -297,45 +481,51 @@ jobs:
       run:
         shell: bash
     env:
-      SOURCE: ${{ needs.revisions.outputs.source }}
+      SOURCE: ${{ needs.stagings.outputs.source }}
     outputs:
-      revisions: ${{ steps.check.outputs.revisions || needs.revisions.outputs.revisions }}
+      revisions: ${{ steps.check.outputs.revisions || needs.stagings.outputs.revisions }}
       test-results: integration-tests-test-results-${{ env.BUILD_JOB }}
     steps:
       - name: Jobs before
         id: before
         shell: python3 {0}
         env:
-          REVISIONS_RESULT: ${{ needs.revisions.result }}
-          BUNDLE_RESULT: ${{ needs.bundle.result }}
+          MISSING: ${{ needs.stagings.outputs.missing }}
+          RESULTS: >-
+            {"Stagings": "${{ needs.stagings.result }}",
+             "opendaq": "${{ needs.stage-opendaq.result }}",
+             "opcua-modules": "${{ needs.stage-opcua-modules.result }}",
+             "lt-streaming-modules": "${{ needs.stage-lt-streaming-modules.result }}"}
         run: |
-          import os, sys
+          import json, os, sys
 
-          revisions, bundle, source = os.environ["REVISIONS_RESULT"], os.environ["BUNDLE_RESULT"], os.environ["SOURCE"]
-          print(f"Revisions: {revisions}\nBundle: {bundle}{'' if source == 'bundle' else ' (not needed)'}")
-          if revisions != "success":
-              sys.exit(f"::error title=Integration tests::Revisions {revisions}: no commits, no bundle")
-          if source == "bundle" and bundle == "failure":
-              print(f"::warning title=Bundle::bundle.yml failed; taking what it staged for {os.environ['BUILD_JOB']}, "
-                    "the staging check names what is missing")
-          elif source == "bundle" and bundle != "success":
-              sys.exit(f"::error title=Integration tests::Bundle {bundle}: no stagings")
+          STAGE = {"opendaq": "Stage openDAQ", "opcua-modules": "Stage OpcUaModules",
+                   "lt-streaming-modules": "Stage LTStreamingModulesModern"}
+          results = json.loads(os.environ["RESULTS"])
+          missing = json.loads(os.environ["MISSING"] or "[]")
+          print(f"Stagings: {results['Stagings']}")
+          for staging, job in STAGE.items():
+              print(f"{job}: {results[staging]}{'' if staging in missing else ' (not needed)'}")
+          if results["Stagings"] != "success":
+              sys.exit(f"::error title=Integration tests::Stagings {results['Stagings']}: no commits, no stagings")
+          if failed := [f"{STAGE[s]} {results[s]}" for s in missing if results[s] != "success"]:
+              sys.exit(f"::error title=Integration tests::{', '.join(failed)}: nothing to test")
 
       # Each into stagings/<artifact> (a pattern that matches several artifacts gives each its folder). By the API, for
-      # this run's bundle too: one way for every source
+      # this run too: one way for every source
       - name: Stagings
         id: stagings
         uses: actions/download-artifact@v7
         with:
           pattern: '{opendaq,opcua-modules,lt-streaming-modules}-staging-${{ env.BUILD_JOB }}'
           path: stagings
-          repository: ${{ needs.revisions.outputs.repository }}
-          run-id: ${{ needs.revisions.outputs.run-id }}
+          repository: ${{ needs.stagings.outputs.repository }}
+          run-id: ${{ needs.stagings.outputs.run-id }}
           github-token: ${{ github.token }}
 
-      # A staging the bundle pulled from ghcr has the payload and staging-pull's manifest.json, and no
+      # A staging an earlier bundle pulled from ghcr has the payload and staging-pull's manifest.json, and no
       # staging-meta.json until bundle.yml's openDAQ-CI v4 rebuilds it: staging_meta.py of this workflow's commit
-      # rebuilds it here from the registry
+      # rebuilds it here from the registry (those pulled in this run have theirs)
       - name: Stagings (pulled ones)
         id: pulled
         run: |
@@ -367,14 +557,14 @@ jobs:
 
       # As integration-tests-prebuilt.yml's run-stagings check. The commits left empty (bundle-run) are taken from the
       # stagings: the check writes those it takes as its outputs (<staging>-revision), here into a file of its own.
-      # With the bundle of this run, the stagings passed: the artifact a later run finds this bundle by
+      # With the stagings of this run, they passed: the artifact a later run finds them by
       - name: Staging check
         id: check
         env:
           GITHUB_TOKEN: ${{ github.token }}     # the check's commit lookups (public repositories)
-          OPENDAQ: ${{ needs.revisions.outputs.opendaq }}
-          OPCUA: ${{ needs.revisions.outputs.opcua-modules }}
-          LT: ${{ needs.revisions.outputs.lt-streaming-modules }}
+          OPENDAQ: ${{ needs.stagings.outputs.opendaq }}
+          OPCUA: ${{ needs.stagings.outputs.opcua-modules }}
+          LT: ${{ needs.stagings.outputs.lt-streaming-modules }}
         run: |
           set -euo pipefail
 
@@ -395,17 +585,17 @@ jobs:
           { echo "revisions=$revisions"; echo "opendaq=$OPENDAQ"; echo "opcua-modules=$OPCUA"; echo "lt-streaming-modules=$LT"; } \
             >> "$GITHUB_OUTPUT"
 
-          if [ "$SOURCE" = bundle ]; then
+          if [ "$SOURCE" = run ]; then
             mkdir -p "$RUNNER_TEMP/marker"
             printf '{"revisions": %s, "job": "%s", "run": "%s"}\n' "$revisions" "$BUILD_JOB" "$GITHUB_RUN_ID" \
               > "$RUNNER_TEMP/marker/bundle.json"
           fi
 
-      - name: Staging check (bundle of this run)
-        if: env.SOURCE == 'bundle' && steps.check.outcome == 'success'
+      - name: Staging check (stagings of this run)
+        if: env.SOURCE == 'run' && steps.check.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ needs.revisions.outputs.marker }}
+          name: ${{ needs.stagings.outputs.marker }}
           path: ${{ runner.temp }}/marker/bundle.json
 
       # As integration-tests-prebuilt.yml (build-and-test) and reusable.yml (its build job) do for BUILD_JOB: the
@@ -499,11 +689,12 @@ jobs:
       - name: Publish results
         if: ${{ always() }}
         env:
-          REVISIONS: ${{ steps.check.outputs.revisions || needs.revisions.outputs.revisions }}
-          FOUND: ${{ needs.revisions.outputs.found }}
-          STAGINGS_REPOSITORY: ${{ needs.revisions.outputs.repository }}
-          STAGINGS_RUN: ${{ needs.revisions.outputs.run-id }}
-          BUNDLE_RESULT: ${{ needs.bundle.result }}
+          REVISIONS: ${{ steps.check.outputs.revisions || needs.stagings.outputs.revisions }}
+          FOUND: ${{ needs.stagings.outputs.found }}
+          STAGINGS_REPOSITORY: ${{ needs.stagings.outputs.repository }}
+          STAGINGS_RUN: ${{ needs.stagings.outputs.run-id }}
+          PULLED: ${{ needs.stagings.outputs.pulled }}
+          MISSING: ${{ needs.stagings.outputs.missing }}
           OUTCOMES: >-
             {"Jobs before": "${{ steps.before.outcome }}",
              "Stagings": "${{ steps.stagings.outcome }}",
@@ -533,11 +724,13 @@ jobs:
           summary = ["### Integration tests", "",
                      f"Called from [`{caller}`](https://github.com/{caller}) at "
                      f"[`{sha[:12]}`](https://github.com/{caller}/commit/{sha}), {job}", ""]
-          if env["STAGINGS_RUN"]:
+          if env["SOURCE"] == "run":
+              pulled, missing = json.loads(env["PULLED"] or "[]"), json.loads(env["MISSING"] or "[]")
+              summary += [f"Stagings of this run: pulled from ghcr {', '.join(pulled) or 'none'}; "
+                          f"staged {', '.join(missing) or 'none'}", ""]
+          elif env["STAGINGS_RUN"]:
               url = f"https://github.com/{env['STAGINGS_REPOSITORY']}/actions/runs/{env['STAGINGS_RUN']}"
-              what = (f"bundled in this run (Bundle: {env['BUNDLE_RESULT']})" if env["SOURCE"] == "bundle"
-                      else f"of [{env['FOUND']}]({url})")
-              summary += [f"Stagings {what}", ""]
+              summary += [f"Stagings of [{env['FOUND']}]({url})", ""]
           summary += ["| Staging | Commit |", "|-|-|"]
           for staging, commit in revisions.items():
               url = f"https://github.com/openDAQ/{repositories[staging]}/commit/{commit}"
