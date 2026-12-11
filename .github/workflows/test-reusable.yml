@@ -2,7 +2,7 @@ name: Test Reusable CI
 
 # Trial pipelines of the matrix action and cmake.yml, while reusable.yml is split into them.
 #
-#   core-config  the matrix action: one job, the hello core staged; its presets uploaded as an artifact
+#   core-config  the matrix action: one job, the hello core staged; its presets an artifact of the run
 #   core         cmake.yml over that matrix, with those presets: configure, build, stage
 on:
   pull_request:
@@ -16,6 +16,8 @@ jobs:
   core-config:
     runs-on: ubuntu-latest
     outputs:
+      repository: ${{ steps.matrix.outputs.repository }}
+      ref: ${{ steps.matrix.outputs.ref }}
       matrix: ${{ steps.matrix.outputs.matrix }}
       presets-artifact: ${{ steps.matrix.outputs.presets-artifact }}
     steps:
@@ -24,6 +26,7 @@ jobs:
       - id: matrix
         uses: ./.github/actions/matrix
         with:
+          ref: ${{ github.ref }}    # a branch, or refs/pull/N/merge: resolved to its commit
           include-jobs: '["ubuntu-26.04-x86_64-ninja-clang-22-release"]'
           cmake-presets: '[{"configure-preset": "module-no-tests"}]'
           cpack-presets: >-
@@ -36,16 +39,11 @@ jobs:
             ]
           upload-pattern: 'core-*'
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ steps.matrix.outputs.presets-artifact }}
-          path: ${{ steps.matrix.outputs.presets }}
-          if-no-files-found: error
-          retention-days: 7
-
   core:
     needs: core-config
     uses: ./.github/workflows/cmake.yml
     with:
+      repository: ${{ needs.core-config.outputs.repository }}
+      ref: ${{ needs.core-config.outputs.ref }}
       matrix: ${{ needs.core-config.outputs.matrix }}
       presets-artifact: ${{ needs.core-config.outputs.presets-artifact }}

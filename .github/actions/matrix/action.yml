@@ -1,10 +1,21 @@
 name: Matrix
 description: >-
   The build matrix of a project: the jobs of openDAQ-CI's catalog the inputs select, with the commands that
-  set each job's environment up, and a CMakeUserPresets.json with a preset per job. The matrix is the input
-  `matrix` of cmake.yml; the presets file, uploaded as an artifact by the caller, its input `presets-artifact`.
+  set each job's environment up, and a CMakeUserPresets.json with a preset per job, uploaded as an artifact
+  of the run. The matrix is the input `matrix` of cmake.yml, the artifact's name its input `presets-artifact`.
 
 inputs:
+  repository:
+    description: >-
+      The repository to build, e.g.
+      "openDAQ/OpcUaModules"    // empty: the run's own, github.repository
+    default: ''
+  ref:
+    description: >-
+      What of it to build: a commit in full, a branch, a tag or a ref, e.g.
+      "main"                    // or "v3.40.4", "refs/pull/1363/head", "8cb3f03…" (40 hex digits)
+                                // empty: the run's commit, github.sha; of another repository its HEAD
+    default: ''
   include-jobs:
     description: >-
       Wildcard patterns of the jobs to build, e.g.
@@ -65,6 +76,16 @@ inputs:
     default: '[]'
 
 outputs:
+  repository:
+    description: >-
+      The repository to build, the input `repository` of cmake.yml, e.g.
+      "openDAQ/OpcUaModules"
+    value: ${{ steps.commit.outputs.repository }}
+  ref:
+    description: >-
+      The commit the input `ref` names, in full: the input `ref` of cmake.yml, e.g.
+      "8cb3f03a1c2e4b5d6f708192a3b4c5d6e7f80912"
+    value: ${{ steps.commit.outputs.ref }}
   matrix:
     description: >-
       The build matrix, the input `matrix` of cmake.yml, e.g.
@@ -94,20 +115,50 @@ outputs:
         "gtest-artifact": "test-results-ubuntu-24.04-x86_64-ninja-gcc-14-release"
       }]}
     value: ${{ steps.matrix.outputs.matrix }}
-  presets:
-    description: >-
-      The path of the CMakeUserPresets.json written, a preset per job of the matrix, e.g.
-      "/home/runner/work/_temp/matrix/CMakeUserPresets.json"
-    value: ${{ steps.matrix.outputs.presets }}
   presets-artifact:
     description: >-
-      The name to upload the presets file as, the input `presets-artifact` of cmake.yml, e.g.
+      The artifact holding CMakeUserPresets.json, a preset per job of the matrix; the input `presets-artifact`
+      of cmake.yml, e.g.
       "core-cmake-presets"    // upload-pattern with cmake-presets for *
     value: ${{ steps.matrix.outputs.presets-artifact }}
 
 runs:
   using: composite
   steps:
+    # once, here: every job of the matrix builds this commit, even if the branch moves meanwhile
+    - name: Resolve the commit
+      id: commit
+      shell: python3 {0}
+      env:
+        REPOSITORY: ${{ inputs.repository }}
+        REF:        ${{ inputs.ref }}
+      run: |
+        import os, re, subprocess, sys
+
+        own = os.environ["GITHUB_REPOSITORY"]
+        repository = os.environ["REPOSITORY"] or own
+        ref = os.environ["REF"] or (os.environ["GITHUB_SHA"] if repository == own else "HEAD")
+
+        commit = ref if re.fullmatch(r"[0-9a-f]{40}", ref) else ""
+        if not commit:
+            out = subprocess.run(["git", "ls-remote", f"https://github.com/{repository}.git", ref, f"{ref}^{{}}"],
+                                 capture_output=True, text=True)
+            if out.returncode:
+                sys.exit(f"::error::git ls-remote of {repository} failed: {out.stderr.strip()}")
+            refs = dict(reversed(line.split("\t")) for line in out.stdout.splitlines())
+            # a tag gives its commit (^{}), not the tag object; a tag before a branch of the same name
+            for name in (f"refs/tags/{ref}^{{}}", f"refs/tags/{ref}", f"refs/heads/{ref}", f"{ref}^{{}}", ref):
+                if name in refs:
+                    commit = refs[name]
+                    break
+        if not commit:
+            sys.exit(f"::error::{repository} has no branch, tag or ref {ref!r} (a commit is given in full, 40 hex digits)")
+
+        print(f"{repository} {ref} -> {commit}")
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"repository={repository}\n")
+            f.write(f"ref={commit}\n")
+
     - name: Generate matrix
       id: matrix
       shell: python3 {0}
@@ -694,7 +745,9 @@ runs:
             for pkg in installers:
                 user_presets["packagePresets"].append(package_preset_for(pkg, "package", pkg["package"], package_dir))
 
-        presets_dir = os.path.join(os.environ["RUNNER_TEMP"], "matrix")
+        # a folder per call, named as its presets artifact: a job may call this action once per project
+        presets_artifact = upload_pattern.replace("*", "cmake-presets")
+        presets_dir = os.path.join(os.environ["RUNNER_TEMP"], "matrix", presets_artifact)
         os.makedirs(presets_dir, exist_ok=True)
         presets_path = os.path.join(presets_dir, "CMakeUserPresets.json")
         with open(presets_path, "w") as f:
@@ -704,19 +757,34 @@ runs:
         internal = {"cc", "cxx", "toolset", "target-arch", "build-type", "build-dir", "stagings", "installers"}
         matrix = [{**{k: v for k, v in entry.items() if k not in internal}, "preset": entry["name"]} for entry in matrix]
 
+        # the summary reads it from here: an environment variable holds at most 128 KiB
+        with open(os.path.join(presets_dir, "matrix.json"), "w") as f:
+            json.dump({"include": matrix}, f, indent=2)
+
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
             f.write(f"matrix={json.dumps({'include': matrix})}\n")
             f.write(f"presets={presets_path}\n")
-            f.write(f"presets-artifact={upload_pattern.replace('*', 'cmake-presets')}\n")
+            f.write(f"presets-artifact={presets_artifact}\n")
 
         print(f"Output: matrix = {json.dumps({'include': matrix}, indent=2)}")
         print(f"Output: presets = {json.dumps(user_presets, indent=2)}")
+
+    - name: Upload presets
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.matrix.outputs.presets-artifact }}
+        path: ${{ steps.matrix.outputs.presets }}
+        if-no-files-found: error
+        retention-days: 7
 
     - name: Job summary
       if: always()
       shell: bash
       env:
         OUTCOME:        ${{ steps.matrix.outcome }}
+        REPOSITORY:     ${{ steps.commit.outputs.repository }}
+        COMMIT:         ${{ steps.commit.outputs.ref }}
+        REF:            ${{ inputs.ref }}
         INCLUDE_JOBS:   ${{ inputs.include-jobs }}
         EXCLUDE_JOBS:   ${{ inputs.exclude-jobs }}
         PACKAGES:       ${{ inputs.packages }}
@@ -724,11 +792,12 @@ runs:
         CPACK_PRESETS:  ${{ inputs.cpack-presets }}
         UPLOAD_PATTERN: ${{ inputs.upload-pattern }}
         TIMEOUT:        ${{ inputs.timeout }}
-        MATRIX:         ${{ steps.matrix.outputs.matrix }}
-        PRESETS:        ${{ steps.matrix.outputs.presets }}
       run: |
+        dir="$RUNNER_TEMP/matrix/${UPLOAD_PATTERN//\*/cmake-presets}"
         mark=$([ "$OUTCOME" = "success" ] && echo "✅" || echo "❌")
         {
+          echo "${REPOSITORY:-?} ${REF:-(the run's)} → ${COMMIT:-not resolved}"
+          echo ""
           echo "<details><summary>${mark} Matrix inputs</summary>"
           echo ""
           echo '```json'
@@ -744,7 +813,7 @@ runs:
           echo "<details><summary>${mark} Matrix</summary>"
           echo ""
           echo '```json'
-          echo "$MATRIX" | jq . 2>/dev/null || echo "Not generated"
+          cat "$dir/matrix.json" 2>/dev/null || echo "Not generated"
           echo '```'
           echo ""
           echo "</details>"
@@ -752,7 +821,7 @@ runs:
           echo "<details><summary>${mark} CMakeUserPresets.json</summary>"
           echo ""
           echo '```json'
-          cat "$PRESETS" 2>/dev/null || echo "Not generated"
+          cat "$dir/CMakeUserPresets.json" 2>/dev/null || echo "Not generated"
           echo '```'
           echo ""
           echo "</details>"
