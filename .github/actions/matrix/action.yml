@@ -796,7 +796,7 @@ runs:
         dir="$RUNNER_TEMP/matrix/${UPLOAD_PATTERN//\*/cmake-presets}"
         mark=$([ "$OUTCOME" = "success" ] && echo "✅" || echo "❌")
         {
-          echo "${REPOSITORY:-?} ${REF:-(the run's)} → ${COMMIT:-not resolved}"
+          echo "${REPOSITORY:-?} ${REF:-github.sha} → ${COMMIT:-not resolved}"
           echo ""
           echo "<details><summary>${mark} Matrix inputs</summary>"
           echo ""
