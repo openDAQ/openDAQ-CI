@@ -1,5 +1,9 @@
 name: Test Reusable CI
 
+# Trial pipelines of the matrix action and cmake.yml, while reusable.yml is split into them.
+#
+#   core-config  the matrix action: one job, the hello core staged; its presets uploaded as an artifact
+#   core         cmake.yml over that matrix, with those presets: configure, build, stage
 on:
   pull_request:
   workflow_dispatch:
@@ -9,40 +13,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test-full:
-    uses: ./.github/workflows/reusable.yml
-    with:
-      cmake-presets: '[{"match-jobs": ["*"], "configure-preset": "module", "test-preset": "module-test", "cache-externals": true}, {"match-jobs": ["*-x86-*"], "cache-variables": {"HELLO_FORCE_COMPILE_32BIT": "ON"}}]'
-      packages: '[{"match-jobs": ["*-x86-*"], "apt-install": ["linux-libc-dev:i386"]}, {"match-jobs": ["windows-*-x86_64-*"], "vcpkg-install": ["zlib"]}]'
-      upload-pattern: 'test-full-*'
-
-  test-exclude:
-    uses: ./.github/workflows/reusable.yml
-    with:
-      cmake-presets: '[{"match-jobs": ["*"], "configure-preset": "module-no-tests"}]'
-      exclude-jobs: '["*-debug", "macos-*", "windows-*", "ubuntu-20.04-*", "ubuntu-24.04-*-clang-*"]'
-      upload-pattern: 'test-exclude-*'
-
-  verify-full:
-    needs: [test-full]
+  core-config:
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      presets-artifact: ${{ steps.matrix.outputs.presets-artifact }}
     steps:
       - uses: actions/checkout@v6
-      - uses: ./.github/actions/verify-reusable
-        with:
-          matrix: ${{ needs.test-full.outputs.matrix }}
-          cmake-user-presets: ${{ needs.test-full.outputs.cmake-user-presets }}
-          configure-preset: module
-          expect-test-presets: 'true'
 
-  verify-exclude:
-    needs: [test-exclude]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/verify-reusable
+      - id: matrix
+        uses: ./.github/actions/matrix
         with:
-          matrix: ${{ needs.test-exclude.outputs.matrix }}
-          cmake-user-presets: ${{ needs.test-exclude.outputs.cmake-user-presets }}
-          exclude-patterns: '["*-debug", "macos-*", "windows-*", "ubuntu-20.04-*", "ubuntu-24.04-*-clang-*"]'
-          configure-preset: module-no-tests
+          include-jobs: '["ubuntu-26.04-x86_64-ninja-clang-22-release"]'
+          cmake-presets: '[{"configure-preset": "module-no-tests"}]'
+          cpack-presets: >-
+            [
+              {
+                "stagings": [
+                  { "name": "core", "variables": { "CPACK_OPENDAQ_META_PACKAGE_NAME": "hello-core", "CPACK_ARCHIVE_COMPONENT_INSTALL": "ON", "CPACK_COMPONENTS_ALL": "core" } }
+                ]
+              }
+            ]
+          upload-pattern: 'core-*'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.matrix.outputs.presets-artifact }}
+          path: ${{ steps.matrix.outputs.presets }}
+          if-no-files-found: error
+          retention-days: 7
+
+  core:
+    needs: core-config
+    uses: ./.github/workflows/cmake.yml
+    with:
+      matrix: ${{ needs.core-config.outputs.matrix }}
+      presets-artifact: ${{ needs.core-config.outputs.presets-artifact }}

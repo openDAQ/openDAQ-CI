@@ -1,0 +1,759 @@
+name: Matrix
+description: >-
+  The build matrix of a project: the jobs of openDAQ-CI's catalog the inputs select, with the commands that
+  set each job's environment up, and a CMakeUserPresets.json with a preset per job. The matrix is the input
+  `matrix` of cmake.yml; the presets file, uploaded as an artifact by the caller, its input `presets-artifact`.
+
+inputs:
+  include-jobs:
+    description: >-
+      Wildcard patterns of the jobs to build, e.g.
+      ["ubuntu-*", "windows-2022-x86_64-msvs-v143-release"]
+    default: '["*"]'
+  exclude-jobs:
+    description: >-
+      Wildcard patterns of the jobs left out of those included, e.g.
+      ["*-debug", "macos-*"]
+    default: '[]'
+  packages:
+    description: >-
+      What a job installs and pulls in before configure, by the jobs it matches, e.g.
+      [
+        {"match-jobs": ["ubuntu-*"], "apt-install": ["libpcap-dev"]},      // also yum-, brew-, choco-, winget-, vcpkg-, pip-install
+        {"match-jobs": ["*"], "use-python-version": "3.12"},               // the Python a job sets up
+        {"match-jobs": ["*"],
+         "artifacts": [{"name": "core-staging-*", "dir": "staging-deps"}],  // download-artifact glob; its tarballs extracted
+                                                                            // into dir, an artifact without one copied there
+         "run": "./prepare.sh"}                                             // after them, before configure
+      ]
+    default: '[]'
+  cmake-presets:
+    description: >-
+      The preset of the project a job's preset inherits, and what it adds, by the jobs it matches, e.g.
+      [
+        {"match-jobs": ["*"],
+         "configure-preset": "module",                  // the project's configure preset
+         "test-preset": "module-test",                  // the project's test preset; none: no tests
+         "build-targets": ["hello-core"],               // none: all
+         "cache-variables": {"HELLO_X": "ON"},
+         "cache-externals": true,                       // cache FetchContent (true: build/.deps, or a path)
+         "run-tests-priv": true}                        // ctest under sudo
+      ]
+    default: '[]'
+  cpack-presets:
+    description: >-
+      The packages a job packs, by the jobs it matches; entries merge by name (variables update, package and
+      package-preset last-wins), e.g.
+      [
+        {"match-jobs": ["*"],
+         "stagings": [{"name": "core",                  // TGZ into build/staging/core, artifact staging-<job>
+                       "variables": {"CPACK_COMPONENTS_ALL": "core"},
+                       "package-preset": "stage"}]},    // a project's packagePreset to inherit
+        {"match-jobs": ["ubuntu-*"],
+         "installers": [{"name": "core", "package": "DEB"}]}   // into build/package/core, artifact package-<job>
+      ]
+    default: '[]'
+  upload-pattern:
+    description: >-
+      The names of a job's artifacts, * replaced by the name, e.g.
+      "core-*"    // core-staging-<job>, core-package-<job>, core-test-results-<job>; presets: core-cmake-presets
+    default: '*'
+  timeout:
+    description: >-
+      Minutes a job may run, by the jobs it matches, e.g.
+      [{"match-jobs": ["*"], "timeout-minutes": 180}]   // default 120
+    default: '[]'
+
+outputs:
+  matrix:
+    description: >-
+      The build matrix, the input `matrix` of cmake.yml, e.g.
+      {"include": [{
+        "name": "ubuntu-24.04-x86_64-ninja-gcc-14-release",      // the job
+        "preset": "ubuntu-24.04-x86_64-ninja-gcc-14-release",    // the presets cmake --preset, --build --preset and
+                                                                 // ctest --preset run
+        "runner": "ubuntu-latest", "image": "ubuntu:24.04",      // where it runs
+        "container-options": "", "bootstrap": "apt-get update && …",
+        "timeout-minutes": 120,
+        "env": "{}",                                             // the job's environment, as JSON
+        "generator": "Ninja",                                    // Ninja set up when Ninja
+        "setup-msvc-toolchain": false, "msvc-toolset": "",       // msvc-dev-cmd
+        "intel-cc-url": "", "intel-cc-extract-cmd": "", "intel-cc-install-cmd": "", "source-cmd": "",
+        "python-version": "", "python-arch": "", "cmd-ensurepip": "",
+        "cmd-install-ppas": "",
+        "cmd-install-apt": "apt-get … install -y … gcc-14 g++-14",   // and -yum, -brew, -choco, -winget, -pip, -vcpkg
+        "vcpkg-triplet": "",
+        "consume-artifacts": "[{\"name\": \"core-staging-*\", \"dir\": \"staging-deps\"}]",
+        "consume-pattern": "core-staging-*",                     // download-artifact pattern of those
+        "cmd-run-post-package": "",                              // run after them
+        "enable-tests": true, "cmd-ctest-priv": "",
+        "cache-externals": "build/.deps", "job-cache-key": "ubuntu-24.04-x86_64-ninja-gcc-14",
+        "cmd-stage": "cpack --preset ubuntu-24.04-…-staging-core", "staging-dir": "build/staging",
+        "staging-artifact": "staging-ubuntu-24.04-x86_64-ninja-gcc-14-release",
+        "cmd-package": "", "package-dir": "build/package", "package-artifact": "",
+        "gtest-artifact": "test-results-ubuntu-24.04-x86_64-ninja-gcc-14-release"
+      }]}
+    value: ${{ steps.matrix.outputs.matrix }}
+  presets:
+    description: >-
+      The path of the CMakeUserPresets.json written, a preset per job of the matrix, e.g.
+      "/home/runner/work/_temp/matrix/CMakeUserPresets.json"
+    value: ${{ steps.matrix.outputs.presets }}
+  presets-artifact:
+    description: >-
+      The name to upload the presets file as, the input `presets-artifact` of cmake.yml, e.g.
+      "core-cmake-presets"    // upload-pattern with cmake-presets for *
+    value: ${{ steps.matrix.outputs.presets-artifact }}
+
+runs:
+  using: composite
+  steps:
+    - name: Generate matrix
+      id: matrix
+      shell: python3 {0}
+      # the inputs come through the environment: a run block that interpolates them is a
+      # template, and templates are capped at 21000 characters
+      env:
+        INCLUDE_JOBS:   ${{ inputs.include-jobs }}
+        EXCLUDE_JOBS:   ${{ inputs.exclude-jobs }}
+        PACKAGES:       ${{ inputs.packages }}
+        CMAKE_PRESETS:  ${{ inputs.cmake-presets }}
+        UPLOAD_PATTERN: ${{ inputs.upload-pattern }}
+        TIMEOUT:        ${{ inputs.timeout }}
+        CPACK_PRESETS:  ${{ inputs.cpack-presets }}
+      run: |
+        import json, os
+        from fnmatch import fnmatch
+
+        include_jobs = json.loads(os.environ["INCLUDE_JOBS"])
+        exclude_jobs = json.loads(os.environ["EXCLUDE_JOBS"])
+        user_packages = json.loads(os.environ["PACKAGES"])
+        cmake_presets = json.loads(os.environ["CMAKE_PRESETS"])
+        upload_pattern = os.environ["UPLOAD_PATTERN"]
+        timeout_configs = json.loads(os.environ["TIMEOUT"])
+        cpack_presets = json.loads(os.environ["CPACK_PRESETS"])
+
+        print(f"Input: include-jobs = {json.dumps(include_jobs) if include_jobs else 'None'}")
+        print(f"Input: exclude-jobs = {json.dumps(exclude_jobs) if exclude_jobs else 'None'}")
+        print(f"Input: packages = {json.dumps(user_packages) if user_packages else 'None'}")
+
+        # --- General config ---
+
+        _base = {
+            "runner": None,
+            "image": None,
+            "container-options": "",
+            "bootstrap": None,
+            "package-managers": [],
+            "generator": None,
+            "toolset": None,
+            "msvc-toolset": None,
+            "target-arch": None,
+            "cc": None,
+            "cxx": None,
+            "env": {},
+            "cmd-sudo": None,
+            "cmd-apt-envs": ["DEBIAN_FRONTEND=noninteractive", "TZ=Etc/UTC"],
+            "cmd-brew-envs": [],
+            "cmd-choco-envs": [],
+            "cmd-winget-envs": [],
+            "cmd-pip-envs": [],
+            "fmt-apt-install": "{sudo} {envs} apt-get -o Acquire::Retries=5 install -y --no-install-recommends {pkgs}",
+            "fmt-yum-install": "{sudo} {envs} yum install -y {pkgs}",
+            "fmt-pip-install": "python{ver}{arch} -m pip install {pkgs}",
+            "fmt-brew-install": "{envs} brew install {pkgs}",
+            "fmt-choco-install": "{envs} choco upgrade -y {pkgs}",
+            "fmt-winget-install": "{envs} winget install --accept-source-agreements --accept-package-agreements --id {pkgs}",
+            "fmt-vcpkg-install": "vcpkg install --triplet {triplet} {pkgs}",
+            "apt-install-default": [],
+            "yum-install-default": [],
+            "brew-install-default": [],
+            "choco-install-default": [],
+            "winget-install-default": [],
+            "vcpkg-install-default": [],
+            "pip-install-default": [],
+            "apt-install": [],
+            "yum-install": [],
+            "brew-install": [],
+            "choco-install": [],
+            "winget-install": [],
+            "vcpkg-install": [],
+            "pip-install": [],
+            "cmd-run-post-package": "",
+            "cmd-ctest-priv": "",
+            "timeout-minutes": 120,
+            "setup-msvc-toolchain": False,
+            "enable-tests": False,
+            "gtest-artifact": "",
+            "apt-repos-ppa": [],
+        }
+
+        # --- Ubuntu configs ---
+
+        _ubuntu_guest_x86_64_ninja = {
+            **_base,
+            "runner": "ubuntu-latest",
+            "bootstrap": "apt-get update && apt-get install -y git python3-pip curl gnupg ca-certificates",
+            "package-managers": ["apt", "pip"],
+            "cmd-sudo": "",
+            "generator": "Ninja",
+            "cc": "gcc",
+            "cxx": "g++",
+            "apt-install-default": ["mono-runtime", "libmono-system-json-microsoft4.0-cil", "libmono-system-data4.0-cil", "jq"],
+        }
+
+        _ubuntu_guest_x86_ninja = {
+            **_ubuntu_guest_x86_64_ninja,
+            "target-arch": "x86",
+            "bootstrap": "dpkg --add-architecture i386 && apt-get update && apt-get install -y git python3-pip curl gnupg ca-certificates",
+            # Cross-compiling 32-bit on a containerized runner: 
+            # Default 8MB pthread stacks exhaust virtual address space (pthread_create EAGAIN) -- limit per-thread stack to 4MB.
+            # Docker's default seccomp profile on ubuntu-26.04 hosts rejects 32-bit socket() with ENOSYS -- run unconfined.
+            "container-options": "--ulimit stack=4194304:4194304 --security-opt seccomp=unconfined",
+        }
+
+        _ubuntu_20_04_x86_64_ninja = { **_ubuntu_guest_x86_64_ninja, "image": "ubuntu:20.04" }
+        _ubuntu_20_04_x86_ninja    = { **_ubuntu_guest_x86_ninja,    "image": "ubuntu:20.04" }
+        _ubuntu_22_04_x86_64_ninja = { **_ubuntu_guest_x86_64_ninja, "image": "ubuntu:22.04" }
+
+        _ubuntu_24_04_x86_64_ninja = {
+            **_ubuntu_guest_x86_64_ninja,
+            "image": "ubuntu:24.04",
+            "fmt-pip-install": "python{ver}{arch} -m pip install --break-system-packages {pkgs}",
+            "allow-python-ppa": True,
+        }
+
+        # 26.04 packages the Mono assemblies as mono-libraries
+        _ubuntu_26_04_x86_64_ninja = {
+            **_ubuntu_24_04_x86_64_ninja,
+            "image": "ubuntu:26.04",
+            "apt-install-default": ["mono-runtime", "mono-libraries", "jq"],
+        }
+
+        # arm64 image variant is pulled automatically on the ARM runner; arch is detected.
+        _ubuntu_20_04_armv8_ninja = { **_ubuntu_20_04_x86_64_ninja, "runner": "ubuntu-24.04-arm" }
+        _ubuntu_22_04_armv8_ninja = { **_ubuntu_22_04_x86_64_ninja, "runner": "ubuntu-24.04-arm" }
+        _ubuntu_24_04_armv8_ninja = { **_ubuntu_24_04_x86_64_ninja, "runner": "ubuntu-24.04-arm" }
+        _ubuntu_26_04_armv8_ninja = { **_ubuntu_26_04_x86_64_ninja, "runner": "ubuntu-24.04-arm" }
+
+        # --- manylinux configs (yum; gcc-toolset compilers, as wheels are built) ---
+
+        _gcc_toolset_14 = "/opt/rh/gcc-toolset-14/root/usr/bin/"
+
+        _manylinux_2_28_x86_64_ninja = {
+            **_base,
+            "runner": "ubuntu-latest",
+            "image": "quay.io/pypa/manylinux_2_28_x86_64",
+            "bootstrap": "yum install -y git",
+            "package-managers": ["yum", "pip"],
+            "cmd-sudo": "",
+            "generator": "Ninja",
+        }
+
+        # manylinux carries the architecture in the repository name, there is no multi-arch tag
+        _manylinux_2_28_armv8_ninja = {
+            **_manylinux_2_28_x86_64_ninja,
+            "runner": "ubuntu-24.04-arm",
+            "image": "quay.io/pypa/manylinux_2_28_aarch64",
+        }
+
+        # --- macOS configs ---
+
+        _macos_ninja = {
+            **_base,
+            "package-managers": ["brew", "pip"],
+            "brew-install-default": ["mono"],
+            "generator": "Ninja",
+            "cmd-sudo": "sudo",
+            "fmt-pip-install": "python{ver}{arch} -m pip install --break-system-packages {pkgs}",
+        }
+
+        _macos_26_armv8_ninja   = {**_macos_ninja, "runner": "macos-26"}
+        _macos_26_x86_64_ninja  = {**_macos_ninja, "runner": "macos-26-intel"}
+        # macOS 27 with Xcode 27 is a public preview under the image label xcode-27
+        _macos_27_armv8_ninja   = {**_macos_ninja, "runner": "xcode-27"}
+
+        # /usr/bin/clang follows DEVELOPER_DIR, so the Xcode picks the Apple clang version
+        _apple_clang = { "cc": "/usr/bin/clang", "cxx": "/usr/bin/clang++" }
+        _apple_clang_17 = {**_apple_clang, "env": {"DEVELOPER_DIR": "/Applications/Xcode_26.3.app/Contents/Developer"}}
+        _apple_clang_21 = {**_apple_clang, "env": {"DEVELOPER_DIR": "/Applications/Xcode_26.6.app/Contents/Developer"}}
+        _apple_clang_21_xcode_27 = {**_apple_clang, "env": {"DEVELOPER_DIR": "/Applications/Xcode_27.0.app/Contents/Developer"}}
+
+        # --- Windows configs ---
+
+        _windows_2022_x86_64 = {
+            **_base,
+            "runner": "windows-2022",
+            "package-managers": ["choco", "winget", "vcpkg", "pip"],
+            "fmt-pip-install": "py -{ver}{arch} -m pip install {pkgs}",
+            "setup-msvc-toolchain": True,
+        }
+
+        _windows_2022_x86_64_msvs  = {**_windows_2022_x86_64, "generator": "Visual Studio 17 2022"}
+        _windows_2022_x86_64_ninja = {**_windows_2022_x86_64, "generator": "Ninja"}
+
+        # Visual Studio 2026 carries the v145 toolset and, as an installed component, v142
+        _windows_2025_x86_64_msvs  = {**_windows_2022_x86_64, "runner": "windows-2025", "generator": "Visual Studio 18 2026"}
+        _windows_2025_x86_64_ninja = {**_windows_2022_x86_64, "runner": "windows-2025", "generator": "Ninja"}
+
+        # the runner image's standalone LLVM (20), not the clang bundled with Visual Studio; a job upgrades it, or builds against an older MSVC STL that accepts it
+        _windows_llvm = "C:/Program Files/LLVM/bin/"
+
+        # the generator drives the arm64 cross toolchain, so no msvc-dev-cmd environment;
+        # the image has Visual Studio 2026 only, which carries the v143 toolset as well
+        _windows_11_armv8_msvs = {
+            **_windows_2022_x86_64_msvs,
+            "runner": "windows-11-arm",
+            "generator": "Visual Studio 18 2026",
+            "target-arch": "armv8",
+            "setup-msvc-toolchain": False,
+        }
+
+        # --- Intel oneAPI configs (lookup by 'setup-intel-cc' job field) ---
+
+        _setup_intel_cc = {
+            "linux-intel-cc": {
+                "url":         "https://registrationcenter-download.intel.com/akdlm/IRC_NAS/99f4837a-25b7-425d-a897-60af022676ea/intel-oneapi-base-toolkit-2025.3.2.21.sh",
+                "components":  ["intel.oneapi.lin.dpcpp-cpp-compiler"],
+                "setvars":     "/opt/intel/oneapi/setvars.sh",
+                "extra":       "",
+                "fmt-extract": "./{installer} -x -f extracted --log extract.log",
+                "fmt-install": "{sudo} extracted/*/bootstrapper -s --action install --components={components} --eula=accept --log-dir=. {extra}",
+                "fmt-source":  '. "{setvars}" --force',
+            },
+            "windows-intel-cc": {
+                "url":         "https://registrationcenter-download.intel.com/akdlm/IRC_NAS/18a420c5-bfb7-4eb0-b04a-41a4fc7cc3b3/intel-oneapi-base-toolkit-2025.3.2.20.exe",
+                "components":  ["intel.oneapi.win.cpp-dpcpp-common"],
+                "setvars":     r"C:\Program Files (x86)\Intel\oneAPI\setvars.bat",
+                "extra":       "-p=NEED_VS2017_INTEGRATION=0 -p=NEED_VS2019_INTEGRATION=0 -p=NEED_VS2022_INTEGRATION=0",
+                "fmt-extract": "{installer} -s -x -f extracted --log extract.log",
+                "fmt-install": "extracted\\bootstrapper.exe -s --action install --components={components} --eula=accept --log-dir=. {extra}",
+                "fmt-source":  'call "{setvars}" --force',
+            },
+        }
+
+        # --- Jobs configs ---
+
+        jobs_cfg = {
+            "windows-2022-x86_64-msvs-v143-debug":        {**_windows_2022_x86_64_msvs,   "toolset": "v143",                            "build-type": "Debug" },
+            "windows-2022-x86_64-msvs-v143-release":      {**_windows_2022_x86_64_msvs,   "toolset": "v143",                            "build-type": "Release" },
+            "windows-2022-x86-msvs-v143-release":         {**_windows_2022_x86_64_msvs,   "toolset": "v143",                            "build-type": "Release",  "target-arch": "x86" },
+
+            "windows-2022-x86_64-ninja-clang-release":    {**_windows_2022_x86_64_ninja,  "cc": "clang",      "cxx": "clang++",         "build-type": "Release" },
+            "windows-2022-x86_64-ninja-intel-cc-release": {**_windows_2022_x86_64_ninja,  "cc": "icx",        "cxx": "icx",             "build-type": "Release",  "setup-intel-cc": "windows-intel-cc" },
+
+            "windows-11-armv8-msvs-v143-release":         {**_windows_11_armv8_msvs,      "toolset": "v143",                            "build-type": "Release" },
+
+            "windows-2025-x86_64-msvs-v142-release":      {**_windows_2025_x86_64_msvs,   "toolset": "v142",                            "build-type": "Release" },
+            "windows-2025-x86_64-msvs-v145-debug":        {**_windows_2025_x86_64_msvs,   "toolset": "v145",                            "build-type": "Debug" },
+            "windows-2025-x86-msvs-v145-release":         {**_windows_2025_x86_64_msvs,   "toolset": "v145",                            "build-type": "Release",  "target-arch": "x86" },
+            "windows-2025-x86_64-ninja-clang-20-release": {**_windows_2025_x86_64_ninja,  "cc": _windows_llvm + "clang.exe", "cxx": _windows_llvm + "clang++.exe", "build-type": "Release",  "msvc-toolset": "14.29" },
+            "windows-2025-x86_64-ninja-clang-22-release": {**_windows_2025_x86_64_ninja,  "cc": _windows_llvm + "clang.exe", "cxx": _windows_llvm + "clang++.exe", "build-type": "Release",  "choco-install": ["llvm --version=22.1.8"] },
+
+            "ubuntu-20.04-x86-ninja-gcc-7-release":       {**_ubuntu_20_04_x86_ninja,     "cc": "gcc-7",      "cxx": "g++-7",           "build-type": "Release",  "apt-install": ["gcc-7", "g++-7", "gcc-7-multilib", "g++-7-multilib"] },
+            "ubuntu-20.04-x86_64-ninja-clang-9-release":  {**_ubuntu_20_04_x86_64_ninja,  "cc": "clang-9",    "cxx": "clang++-9",       "build-type": "Release",  "apt-install": ["clang-9"] },
+            "ubuntu-20.04-armv8-ninja-clang-9-release":   {**_ubuntu_20_04_armv8_ninja,   "cc": "clang-9",    "cxx": "clang++-9",       "build-type": "Release",  "apt-install": ["clang-9"] },
+
+            "ubuntu-22.04-x86_64-ninja-gcc-release":      {**_ubuntu_22_04_x86_64_ninja,  "cc": "gcc",        "cxx": "g++",             "build-type": "Release",  "apt-install": ["gcc", "g++"] },
+            "ubuntu-22.04-armv8-ninja-gcc-release":       {**_ubuntu_22_04_armv8_ninja,   "cc": "gcc",        "cxx": "g++",             "build-type": "Release",  "apt-install": ["gcc", "g++"] },
+
+            "ubuntu-24.04-x86_64-ninja-gcc-14-debug":     {**_ubuntu_24_04_x86_64_ninja,  "cc": "gcc-14",     "cxx": "g++-14",          "build-type": "Debug",    "apt-install": ["gcc-14", "g++-14"] },
+            "ubuntu-24.04-armv8-ninja-gcc-14-debug":      {**_ubuntu_24_04_armv8_ninja,   "cc": "gcc-14",     "cxx": "g++-14",          "build-type": "Debug",    "apt-install": ["gcc-14", "g++-14"] },
+            "ubuntu-24.04-x86_64-ninja-gcc-14-release":   {**_ubuntu_24_04_x86_64_ninja,  "cc": "gcc-14",     "cxx": "g++-14",          "build-type": "Release",  "apt-install": ["gcc-14", "g++-14"] },
+            "ubuntu-24.04-x86_64-ninja-clang-18-release": {**_ubuntu_24_04_x86_64_ninja,  "cc": "clang-18",   "cxx": "clang++-18",      "build-type": "Release",  "apt-install": ["clang-18"] },
+            "ubuntu-24.04-x86_64-ninja-intel-cc-release": {**_ubuntu_24_04_x86_64_ninja,  "cc": "icx",        "cxx": "icpx",            "build-type": "Release",  "setup-intel-cc": "linux-intel-cc"},
+
+            "ubuntu-26.04-armv8-ninja-gcc-15-debug":      {**_ubuntu_26_04_armv8_ninja,   "cc": "gcc-15",     "cxx": "g++-15",          "build-type": "Debug",    "apt-install": ["gcc-15", "g++-15"] },
+            "ubuntu-26.04-x86_64-ninja-clang-22-release": {**_ubuntu_26_04_x86_64_ninja,  "cc": "clang-22",   "cxx": "clang++-22",      "build-type": "Release",  "apt-install": ["clang-22"] },
+
+            "manylinux_2_28-x86_64-ninja-gcc-14-release": {**_manylinux_2_28_x86_64_ninja, "cc": _gcc_toolset_14 + "gcc", "cxx": _gcc_toolset_14 + "g++", "build-type": "Release",  "yum-install": ["gcc-toolset-14-gcc", "gcc-toolset-14-gcc-c++"] },
+            "manylinux_2_28-armv8-ninja-gcc-14-release":  {**_manylinux_2_28_armv8_ninja,  "cc": _gcc_toolset_14 + "gcc", "cxx": _gcc_toolset_14 + "g++", "build-type": "Release",  "yum-install": ["gcc-toolset-14-gcc", "gcc-toolset-14-gcc-c++"] },
+
+            "macos-26-x86_64-ninja-appleclang-17-debug":   {**_macos_26_x86_64_ninja,     **_apple_clang_17,                            "build-type": "Debug"},
+            "macos-26-x86_64-ninja-appleclang-17-release": {**_macos_26_x86_64_ninja,     **_apple_clang_17,                            "build-type": "Release"},
+            "macos-26-x86_64-ninja-appleclang-21-debug":   {**_macos_26_x86_64_ninja,     **_apple_clang_21,                            "build-type": "Debug"},
+            "macos-26-x86_64-ninja-appleclang-21-release": {**_macos_26_x86_64_ninja,     **_apple_clang_21,                            "build-type": "Release"},
+            "macos-26-armv8-ninja-appleclang-21-debug":    {**_macos_26_armv8_ninja,      **_apple_clang_21,                            "build-type": "Debug"},
+            "macos-26-armv8-ninja-appleclang-21-release":  {**_macos_26_armv8_ninja,      **_apple_clang_21,                            "build-type": "Release"},
+
+            "macos-27-armv8-ninja-appleclang-21-release":  {**_macos_27_armv8_ninja,      **_apple_clang_21_xcode_27,                   "build-type": "Release"},
+        }
+
+        # --- Generate jobs matrix ---
+
+        def matches_any(name, patterns):
+            return any(fnmatch(name, p) for p in patterns)
+
+        # output dirs shared across presets + ci steps (single source of truth)
+        build_dir = "build/output"     # configure preset binaryDir
+        externals_dir = "build/.deps"  # FetchContent downloads when cmake-presets sets cache-externals: true
+        staging_dir = "build/staging"  # cpack staging tarball output
+        package_dir = "build/package"  # cpack native installer output
+        matrix = []
+        for job_name, cfg in jobs_cfg.items():
+            sudo = cfg.get("cmd-sudo") or ""
+            build_type = cfg.get("build-type", "Release")
+            cc  = cfg.get("cc") or ""
+            cxx = cfg.get("cxx") or ""
+            
+            apt_supported = "apt" in cfg.get("package-managers", [])
+            apt_repos_ppa = list(cfg.get("apt-repos-ppa") or []) if apt_supported else None
+
+            runner = cfg["runner"]
+            image = cfg.get("image") or ""
+
+            if not matches_any(job_name, include_jobs):
+                print(f"Matrix job '{job_name}': skipped, does not match 'include-jobs' input")
+                continue
+
+            if matches_any(job_name, exclude_jobs):
+                print(f"Matrix job '{job_name}': skipped by 'exclude-jobs' input")
+                continue
+
+            fmt_pip_install = cfg.get("fmt-pip-install", "")
+            if not fmt_pip_install:
+                print(f"::error::Matrix job '{job_name}': 'fmt-pip-install' is not defined")
+
+            supported_pms = set(cfg.get("package-managers", []))
+
+            # collect user packages, run command, python request, and dependency
+            # staging artifacts to consume for this job
+            user_pkgs = {}
+            python_version = ""
+            consume_artifacts = []
+            for req in user_packages:
+                if not matches_any(job_name, req.get("match-jobs", ["*"])):
+                    continue
+
+                user_install = {k: v for k, v in req.items() if k.endswith("-install") and v}
+                for k, v in user_install.items():
+                    pm = k.removesuffix("-install")
+                    if pm not in supported_pms:
+                        print(f"::warning::Matrix job '{job_name}': '{pm}' is not supported by this runner, skipping installation of {v}")
+                        continue
+                    user_pkgs.setdefault(k, []).extend(v)
+                user_pkgs["run"] = req.get("run", user_pkgs.get("run", ""))
+                python_version = req.get("use-python-version", python_version)
+
+                # staging deps: artifact name (a download-artifact glob, used
+                # verbatim) extracted into 'dir'; match-jobs scopes it per job
+                for art in req.get("artifacts", []):
+                    consume_artifacts.append({
+                        "name": art["name"],
+                        "dir": art.get("dir", "staging-deps"),
+                    })
+
+            # Python via apt: deadsnakes (+ ensurepip) on allow-python-ppa configs, else system repos.
+            cmd_ensurepip = ""
+            if python_version and "apt" in supported_pms:
+                user_pkgs.setdefault("apt-install", []).extend([
+                    f"python{python_version}",
+                    f"python{python_version}-dev",
+                    f"python{python_version}-venv",
+                ])
+                if cfg.get("allow-python-ppa"):
+                    apt_repos_ppa.append("deadsnakes/ppa")
+                    cmd_ensurepip = f"python{python_version} -m ensurepip || true"
+
+            python_arch = "x86" if cfg.get("target-arch", "") == "x86" else ""
+            py_ver = python_version or "3"
+            py_arch = "-32" if python_arch == "x86" else ""
+            vcpkg_os = {"windows": "windows", "ubuntu": "linux", "macos": "osx", "xcode": "osx"}[runner.split("-")[0]]
+            vcpkg_arch = {"": "x64", "x86": "x86", "armv8": "arm64"}[cfg.get("target-arch") or ""]
+            vcpkg_triplet = f"{vcpkg_arch}-{vcpkg_os}"
+
+            # merge and build install commands per package manager
+            install_cmds = {}
+            for pm in supported_pms:
+                envs = " ".join(cfg.get(f"cmd-{pm}-envs", []))
+                install = cfg.get(f"{pm}-install-default", []) + cfg.get(f"{pm}-install", []) + user_pkgs.get(f"{pm}-install", [])
+                if install:
+                    fmt = cfg.get(f"fmt-{pm}-install", "")
+                    if not fmt:
+                        print(f"::error::Matrix job '{job_name}': 'fmt-{pm}-install' is not defined but packages {install} are requested")
+                        continue
+
+                    fmt_args = dict(sudo=sudo, envs=envs, ver=py_ver, arch=py_arch, triplet=vcpkg_triplet)
+                    if pm == "winget":
+                        install_cmds["cmd-install-winget"] = "; ".join(fmt.format(pkgs=pkg, **fmt_args).strip() for pkg in install)
+                    else:
+                        install_cmds[f"cmd-install-{pm}"] = fmt.format(pkgs=" ".join(install), **fmt_args).strip()
+
+            install_cmds["cmd-run-post-package"] = user_pkgs.get("run", "")
+
+            # find test-preset, run-tests-priv and cache-externals for this job
+            test_preset = ""
+            run_tests_priv = False
+            cache_externals = False
+            for entry in cmake_presets:
+                if matches_any(job_name, entry.get("match-jobs", ["*"])):
+                    test_preset = entry.get("test-preset", test_preset)
+                    run_tests_priv = entry.get("run-tests-priv", run_tests_priv)
+                    cache_externals = entry.get("cache-externals", cache_externals)
+
+            # true caches the default directory, a path caches that directory instead
+            cache_externals_dir = externals_dir if cache_externals is True else (cache_externals or "")
+            
+            cmd_run_tests_priv = f"sudo -E " if run_tests_priv and sudo else ""
+            
+            enable_tests = bool(test_preset)
+            gtest_artifact = upload_pattern.replace("*", f"test-results-{job_name}") if enable_tests else ""
+
+            # find timeout for this job
+            timeout_minutes = cfg.get("timeout-minutes", 120)
+            for req in timeout_configs:
+                if matches_any(job_name, req.get("match-jobs", ["*"])):
+                    timeout_minutes = req.get("timeout-minutes", timeout_minutes)
+
+            # this job's output packages: matching stagings/installers merged by name (variables update, package/package-preset last-wins)
+            def merge_cpack_outputs(into, outputs):
+                for pkg in outputs:
+                    acc = into.setdefault(pkg["name"], {"variables": {}})
+                    acc["variables"].update(pkg.get("variables", {}))
+                    for k in ("package", "package-preset"):
+                        if pkg.get(k):
+                            acc[k] = pkg[k]
+
+            stagings_by_name, installers_by_name = {}, {}
+            for req in cpack_presets:
+                if matches_any(job_name, req.get("match-jobs", ["*"])):
+                    merge_cpack_outputs(stagings_by_name, req.get("stagings", []))
+                    merge_cpack_outputs(installers_by_name, req.get("installers", []))
+            stagings   = [{"name": n, **fields} for n, fields in stagings_by_name.items()]
+            installers = [{"name": n, **fields} for n, fields in installers_by_name.items()]
+
+            staging_artifact = upload_pattern.replace("*", f"staging-{job_name}") if stagings else ""
+            package_artifact = upload_pattern.replace("*", f"package-{job_name}") if installers else ""
+
+            # one cpack per package into <staging|package>/<name>/; chain the presets for the ci step
+            cmd_stage   = " && ".join(f"cpack --preset {job_name}-staging-{s['name']}" for s in stagings)
+            cmd_package = " && ".join(f"cpack --preset {job_name}-package-{i['name']}" for i in installers)
+
+            # download-artifact pattern scoping the consume step to this job's deps
+            consume_names = [a["name"] for a in consume_artifacts]
+            consume_pattern = consume_names[0] if len(consume_names) == 1 else (
+                "{" + ",".join(consume_names) + "}" if consume_names else "")
+
+            setup_msvc_toolchain = cfg.get("setup-msvc-toolchain", False)
+
+            # Materialize PPA-setup command (only when apt is supported and any PPA is requested)
+            cmd_install_ppas = ""
+            if apt_supported and apt_repos_ppa:
+                parts = [f"{sudo} apt-get install -y software-properties-common"]
+                parts += [f"{sudo} add-apt-repository -y ppa:{p}" for p in apt_repos_ppa]
+                parts += [f"{sudo} apt-get update"]
+                cmd_install_ppas = " && ".join(parts)
+
+            # Materialize Intel oneAPI commands if 'setup-intel-cc' is set
+            intel_cc_url = ""
+            intel_cc_extract_cmd = ""
+            intel_cc_install_cmd = ""
+            source_cmd = ""
+            setup_intel_cc_key = cfg.get("setup-intel-cc") or ""
+            if setup_intel_cc_key:
+                ic = _setup_intel_cc[setup_intel_cc_key]
+                intel_cc_url = ic["url"]
+                installer  = intel_cc_url.rsplit("/", 1)[-1]
+                components = ",".join(ic["components"])
+                intel_cc_extract_cmd = ic["fmt-extract"].format(installer=installer)
+                intel_cc_install_cmd = ic["fmt-install"].format(sudo=sudo, components=components, extra=ic["extra"]).strip()
+                source_cmd           = ic["fmt-source"].format(setvars=ic["setvars"])
+
+            build_type_suffix = f"-{build_type.lower()}" if build_type else ""
+            job_cache_key = job_name[:-len(build_type_suffix)] if build_type_suffix and job_name.endswith(build_type_suffix) else job_name  # cache entries are shared across build types
+
+            matrix.append({
+                "name": job_name,
+                "job-cache-key": job_cache_key,
+                "cache-externals": cache_externals_dir,
+                "vcpkg-triplet": vcpkg_triplet if install_cmds.get("cmd-install-vcpkg") else "",
+                "runner": runner,
+                "image": image,
+                "build-dir": build_dir,
+                "staging-dir": staging_dir,
+                "package-dir": package_dir,
+                "container-options": cfg.get("container-options") or "",
+                "bootstrap": cfg.get("bootstrap") or "",
+                "generator": cfg["generator"],
+                "toolset": cfg.get("toolset") or "",
+                "msvc-toolset": cfg.get("msvc-toolset") or "",
+                "target-arch": cfg.get("target-arch") or "",
+                "cc": cc,
+                "cxx": cxx,
+                "env": json.dumps(cfg.get("env") or {}),
+                "build-type": build_type,
+                "timeout-minutes": timeout_minutes,
+                "setup-msvc-toolchain": setup_msvc_toolchain,
+                "cmd-install-ppas":     cmd_install_ppas,
+                "cmd-ensurepip":        cmd_ensurepip,
+                "intel-cc-url":         intel_cc_url,
+                "intel-cc-extract-cmd": intel_cc_extract_cmd,
+                "intel-cc-install-cmd": intel_cc_install_cmd,
+                "source-cmd":           source_cmd,
+                "enable-tests": enable_tests,
+                "gtest-artifact": gtest_artifact,
+                "cmd-ctest-priv": cmd_run_tests_priv,
+                "python-version": python_version,
+                "python-arch": python_arch,
+                "stagings": json.dumps(stagings),
+                "installers": json.dumps(installers),
+                "staging-artifact": staging_artifact,
+                "package-artifact": package_artifact,
+                "cmd-stage": cmd_stage,
+                "cmd-package": cmd_package,
+                "consume-artifacts": json.dumps(consume_artifacts),
+                "consume-pattern": consume_pattern,
+                **install_cmds,
+            })
+
+        # --- CMakeUserPresets.json: a preset per job, named as the job ---
+
+        user_presets = {"version": 6, "configurePresets": [], "buildPresets": [], "testPresets": [], "packagePresets": []}
+
+        for entry in matrix:
+            name = entry["name"]
+            build_dir = entry["build-dir"]
+            cache_externals_dir = entry.get("cache-externals") or ""
+            staging_dir = entry["staging-dir"]
+            package_dir = entry["package-dir"]
+            build_type = entry.get("build-type") or ""
+            generator = entry.get("generator") or ""
+            toolset = entry.get("toolset") or ""
+            target_arch = entry.get("target-arch") or ""
+            vs_architecture = {"x86": "Win32", "armv8": "ARM64"}
+            architecture = vs_architecture.get(target_arch, "") if generator.startswith("Visual Studio") else ""
+            cc = entry.get("cc") or ""
+            cxx = entry.get("cxx") or ""
+            stagings = json.loads(entry.get("stagings") or "[]")
+            installers = json.loads(entry.get("installers") or "[]")
+
+            # find matching cmake-presets config
+            configure_preset = ""
+            test_preset = ""
+            cache_vars = {}
+            build_targets = []
+            for req in cmake_presets:
+                if matches_any(name, req.get("match-jobs", ["*"])):
+                    configure_preset = req.get("configure-preset", configure_preset)
+                    test_preset = req.get("test-preset", test_preset)
+                    cache_vars.update(req.get("cache-variables", {}))
+                    build_targets = req.get("build-targets", build_targets)
+
+            if cache_externals_dir and {"FETCHCONTENT_BASE_DIR", "FETCHCONTENT_EXTERNALS_DIR"} & set(cache_vars):
+                print(f"::error::Matrix job '{name}': set the externals directory through cache-externals, not through cache-variables")
+                raise SystemExit(1)
+
+            user_presets["configurePresets"].append({
+                "name": name,
+                **({"inherits": [configure_preset]} if configure_preset else {}),
+                **({"generator": generator} if generator else {}),
+                **({"toolset": toolset} if toolset else {}),
+                **({"architecture": architecture} if architecture else {}),
+                "binaryDir": "$" + "{sourceDir}" + f"/{build_dir}",
+                "cacheVariables": {
+                    **cache_vars,
+                    # Point FetchContent and the openDAQ cmake-utils at the cached externals directory
+                    **({"FETCHCONTENT_BASE_DIR": "$" + "{sourceDir}/" + cache_externals_dir, "FETCHCONTENT_EXTERNALS_DIR": "$" + "{sourceDir}/" + cache_externals_dir} if cache_externals_dir else {}),
+                    **({"CMAKE_BUILD_TYPE": build_type} if build_type else {}),
+                    **({"CMAKE_C_COMPILER": cc} if cc else {}),
+                    **({"CMAKE_CXX_COMPILER": cxx} if cxx else {}),
+                },
+            })
+
+            user_presets["buildPresets"].append({
+                "name": name,
+                "configurePreset": name,
+                **({"configuration": build_type} if build_type else {}),
+                **({"targets": build_targets} if build_targets else {}),
+            })
+
+            if test_preset:
+                user_presets["testPresets"].append({
+                    "name": name,
+                    "configurePreset": name,
+                    "inherits": [test_preset],
+                    **({"configuration": build_type} if build_type else {}),
+                    "output": {"outputOnFailure": True},
+                })
+
+            # one packagePreset per output package, cpacking into its own <name>/ subdir.
+            # `configurations` selects the build type for multi-config (VS) generators.
+            def package_preset_for(pkg, kind, generator, out_dir):
+                return {
+                    "name": f"{name}-{kind}-{pkg['name']}",
+                    "configurePreset": name,
+                    **({"inherits": [pkg["package-preset"]]} if pkg.get("package-preset") else {}),
+                    "generators": [generator],
+                    "packageDirectory": "$" + "{sourceDir}" + f"/{out_dir}/{pkg['name']}",
+                    **({"configurations": [build_type]} if build_type else {}),
+                    **({"variables": pkg["variables"]} if pkg.get("variables") else {}),
+                }
+
+            for pkg in stagings:
+                user_presets["packagePresets"].append(package_preset_for(pkg, "staging", "TGZ", staging_dir))
+            for pkg in installers:
+                user_presets["packagePresets"].append(package_preset_for(pkg, "package", pkg["package"], package_dir))
+
+        presets_dir = os.path.join(os.environ["RUNNER_TEMP"], "matrix")
+        os.makedirs(presets_dir, exist_ok=True)
+        presets_path = os.path.join(presets_dir, "CMakeUserPresets.json")
+        with open(presets_path, "w") as f:
+            json.dump(user_presets, f, indent=2)
+
+        # the job's preset is named as the job; the fields only the presets need stay here
+        internal = {"cc", "cxx", "toolset", "target-arch", "build-type", "build-dir", "stagings", "installers"}
+        matrix = [{**{k: v for k, v in entry.items() if k not in internal}, "preset": entry["name"]} for entry in matrix]
+
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"matrix={json.dumps({'include': matrix})}\n")
+            f.write(f"presets={presets_path}\n")
+            f.write(f"presets-artifact={upload_pattern.replace('*', 'cmake-presets')}\n")
+
+        print(f"Output: matrix = {json.dumps({'include': matrix}, indent=2)}")
+        print(f"Output: presets = {json.dumps(user_presets, indent=2)}")
+
+    - name: Job summary
+      if: always()
+      shell: bash
+      env:
+        OUTCOME:        ${{ steps.matrix.outcome }}
+        INCLUDE_JOBS:   ${{ inputs.include-jobs }}
+        EXCLUDE_JOBS:   ${{ inputs.exclude-jobs }}
+        PACKAGES:       ${{ inputs.packages }}
+        CMAKE_PRESETS:  ${{ inputs.cmake-presets }}
+        CPACK_PRESETS:  ${{ inputs.cpack-presets }}
+        UPLOAD_PATTERN: ${{ inputs.upload-pattern }}
+        TIMEOUT:        ${{ inputs.timeout }}
+        MATRIX:         ${{ steps.matrix.outputs.matrix }}
+        PRESETS:        ${{ steps.matrix.outputs.presets }}
+      run: |
+        mark=$([ "$OUTCOME" = "success" ] && echo "✅" || echo "❌")
+        {
+          echo "<details><summary>${mark} Matrix inputs</summary>"
+          echo ""
+          echo '```json'
+          jq -n --argjson include "$INCLUDE_JOBS" --argjson exclude "$EXCLUDE_JOBS" \
+                --argjson packages "$PACKAGES" --argjson cmake "$CMAKE_PRESETS" --argjson cpack "$CPACK_PRESETS" \
+                --arg upload "$UPLOAD_PATTERN" --argjson timeout "$TIMEOUT" \
+                '{"include-jobs": $include, "exclude-jobs": $exclude, "packages": $packages, "cmake-presets": $cmake,
+                  "cpack-presets": $cpack, "upload-pattern": $upload, "timeout": $timeout}'
+          echo '```'
+          echo ""
+          echo "</details>"
+          echo ""
+          echo "<details><summary>${mark} Matrix</summary>"
+          echo ""
+          echo '```json'
+          echo "$MATRIX" | jq . 2>/dev/null || echo "Not generated"
+          echo '```'
+          echo ""
+          echo "</details>"
+          echo ""
+          echo "<details><summary>${mark} CMakeUserPresets.json</summary>"
+          echo ""
+          echo '```json'
+          cat "$PRESETS" 2>/dev/null || echo "Not generated"
+          echo '```'
+          echo ""
+          echo "</details>"
+        } >> "$GITHUB_STEP_SUMMARY"

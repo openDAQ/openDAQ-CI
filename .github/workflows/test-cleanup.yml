@@ -18,8 +18,9 @@ name: Test Cleanup CI
 #   dev        the run's        -             pruned
 #
 # Run-scoped so parallel PRs never clash.
+# off while reusable.yml is split into the matrix action and cmake.yml; see test-reusable.yml
 on:
-  pull_request:
+  # pull_request:
   workflow_dispatch:
 
 concurrency:

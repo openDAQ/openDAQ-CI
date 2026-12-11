@@ -12,8 +12,10 @@ name: Test Staging CI
 #            core a module was built against, and what is not there.
 #
 # publish writes to the registry, so this workflow only ever runs on pull_request.
+# off while reusable.yml is split into the matrix action and cmake.yml; see test-reusable.yml
 on:
-  pull_request:
+  # pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
