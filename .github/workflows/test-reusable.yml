@@ -2,9 +2,10 @@ name: Test Reusable CI
 
 # Trial pipelines of the matrix action and cmake.yml, while reusable.yml is split into them.
 #
-#   core-config  the matrix action: a job each of Linux, Windows and macOS, hello tested and its core staged; its presets an artifact of the run
-#   core         cmake.yml over that matrix, with those presets: configure, build, stage, test
-#   module-*     the same for hello's module, built and tested against the core staging of its job
+#   config  the matrix action, once per layer, in one job: a job each of Linux, Windows and macOS
+#   core    cmake.yml over the core's matrix: hello built, tested, its core staged
+#   module  cmake.yml over the module's matrix: hello's module built and tested against the core staging
+#           of its job, and staged
 on:
   pull_request:
   workflow_dispatch:
@@ -14,17 +15,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  core-config:
+  config:
     runs-on: ubuntu-latest
     outputs:
-      repository: ${{ steps.matrix.outputs.repository }}
-      ref: ${{ steps.matrix.outputs.ref }}
-      matrix: ${{ steps.matrix.outputs.matrix }}
-      presets-artifact: ${{ steps.matrix.outputs.presets-artifact }}
+      repository: ${{ steps.core.outputs.repository }}
+      ref: ${{ steps.core.outputs.ref }}
+      core-matrix: ${{ steps.core.outputs.matrix }}
+      core-presets-artifact: ${{ steps.core.outputs.presets-artifact }}
+      module-matrix: ${{ steps.module.outputs.matrix }}
+      module-presets-artifact: ${{ steps.module.outputs.presets-artifact }}
     steps:
       - uses: actions/checkout@v6
 
-      - id: matrix
+      - id: core
         uses: ./.github/actions/matrix
         with:
           ref: ${{ github.ref }}    # a branch, or refs/pull/N/merge: resolved to its commit
@@ -45,31 +48,11 @@ jobs:
             ]
           upload-pattern: 'core-*'
 
-  core:
-    needs: core-config
-    uses: ./.github/workflows/cmake.yml
-    with:
-      repository: ${{ needs.core-config.outputs.repository }}
-      ref: ${{ needs.core-config.outputs.ref }}
-      matrix: ${{ needs.core-config.outputs.matrix }}
-      presets-artifact: ${{ needs.core-config.outputs.presets-artifact }}
-
-  # hello's module against the core staged above: the staging of a job unpacked into staging-deps of the same
-  # job, the module built and tested against it, and staged itself
-  module-config:
-    runs-on: ubuntu-latest
-    outputs:
-      repository: ${{ steps.matrix.outputs.repository }}
-      ref: ${{ steps.matrix.outputs.ref }}
-      matrix: ${{ steps.matrix.outputs.matrix }}
-      presets-artifact: ${{ steps.matrix.outputs.presets-artifact }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - id: matrix
+      # the same commit as the core's: the module is built against the core of this run
+      - id: module
         uses: ./.github/actions/matrix
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ steps.core.outputs.ref }}
           include-jobs: >-
             [
               "ubuntu-26.04-x86_64-ninja-clang-22-release",
@@ -103,11 +86,20 @@ jobs:
             ]
           upload-pattern: 'module-*'
 
-  module:
-    needs: [module-config, core]
+  core:
+    needs: config
     uses: ./.github/workflows/cmake.yml
     with:
-      repository: ${{ needs.module-config.outputs.repository }}
-      ref: ${{ needs.module-config.outputs.ref }}
-      matrix: ${{ needs.module-config.outputs.matrix }}
-      presets-artifact: ${{ needs.module-config.outputs.presets-artifact }}
+      repository: ${{ needs.config.outputs.repository }}
+      ref: ${{ needs.config.outputs.ref }}
+      matrix: ${{ needs.config.outputs.core-matrix }}
+      presets-artifact: ${{ needs.config.outputs.core-presets-artifact }}
+
+  module:
+    needs: [config, core]
+    uses: ./.github/workflows/cmake.yml
+    with:
+      repository: ${{ needs.config.outputs.repository }}
+      ref: ${{ needs.config.outputs.ref }}
+      matrix: ${{ needs.config.outputs.module-matrix }}
+      presets-artifact: ${{ needs.config.outputs.module-presets-artifact }}
