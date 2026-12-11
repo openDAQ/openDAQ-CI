@@ -1,5 +1,5 @@
 {
-    "version": 4,
+    "version": 6,
     "configurePresets": [
         {
             "name": "module",
@@ -35,6 +35,13 @@
             },
             "output": {
                 "outputOnFailure": true
+            }
+        },
+        {
+            "name": "module-test-staged-core",
+            "inherits": "module-test",
+            "environment": {
+                "PATH": "${sourceDir}/staging-deps/bin${pathListSep}$penv{PATH}"
             }
         }
     ]

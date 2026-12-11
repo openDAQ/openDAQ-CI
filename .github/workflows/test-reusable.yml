@@ -4,6 +4,7 @@ name: Test Reusable CI
 #
 #   core-config  the matrix action: a job each of Linux, Windows and macOS, hello tested and its core staged; its presets an artifact of the run
 #   core         cmake.yml over that matrix, with those presets: configure, build, stage, test
+#   module-*     the same for hello's module, built and tested against the core staging of its job
 on:
   pull_request:
   workflow_dispatch:
@@ -52,3 +53,61 @@ jobs:
       ref: ${{ needs.core-config.outputs.ref }}
       matrix: ${{ needs.core-config.outputs.matrix }}
       presets-artifact: ${{ needs.core-config.outputs.presets-artifact }}
+
+  # hello's module against the core staged above: the staging of a job unpacked into staging-deps of the same
+  # job, the module built and tested against it, and staged itself
+  module-config:
+    runs-on: ubuntu-latest
+    outputs:
+      repository: ${{ steps.matrix.outputs.repository }}
+      ref: ${{ steps.matrix.outputs.ref }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      presets-artifact: ${{ steps.matrix.outputs.presets-artifact }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - id: matrix
+        uses: ./.github/actions/matrix
+        with:
+          ref: ${{ github.ref }}
+          include-jobs: >-
+            [
+              "ubuntu-26.04-x86_64-ninja-clang-22-release",
+              "windows-2022-x86_64-msvs-v143-release",
+              "macos-26-armv8-ninja-appleclang-21-release"
+            ]
+          packages: >-
+            [
+              { "match-jobs": ["ubuntu-26.04-x86_64-ninja-clang-22-release"],  "artifacts": [{ "name": "core-staging-ubuntu-26.04-x86_64-ninja-clang-22-release",  "dir": "staging-deps" }] },
+              { "match-jobs": ["windows-2022-x86_64-msvs-v143-release"],       "artifacts": [{ "name": "core-staging-windows-2022-x86_64-msvs-v143-release",       "dir": "staging-deps" }] },
+              { "match-jobs": ["macos-26-armv8-ninja-appleclang-21-release"],  "artifacts": [{ "name": "core-staging-macos-26-armv8-ninja-appleclang-21-release",  "dir": "staging-deps" }] }
+            ]
+          cmake-presets: >-
+            [
+              {
+                "configure-preset": "module",
+                "test-preset": "module-test-staged-core",
+                "cache-variables": {
+                  "HELLO_USE_INSTALLED_CORE": "ON",
+                  "CMAKE_PREFIX_PATH": "${sourceDir}/staging-deps"
+                }
+              }
+            ]
+          cpack-presets: >-
+            [
+              {
+                "stagings": [
+                  { "name": "module", "variables": { "CPACK_OPENDAQ_META_PACKAGE_NAME": "hello-module", "CPACK_ARCHIVE_COMPONENT_INSTALL": "ON", "CPACK_COMPONENTS_ALL": "module" } }
+                ]
+              }
+            ]
+          upload-pattern: 'module-*'
+
+  module:
+    needs: [module-config, core]
+    uses: ./.github/workflows/cmake.yml
+    with:
+      repository: ${{ needs.module-config.outputs.repository }}
+      ref: ${{ needs.module-config.outputs.ref }}
+      matrix: ${{ needs.module-config.outputs.matrix }}
+      presets-artifact: ${{ needs.module-config.outputs.presets-artifact }}
