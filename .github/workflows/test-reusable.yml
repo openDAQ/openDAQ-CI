@@ -2,8 +2,8 @@ name: Test Reusable CI
 
 # Trial pipelines of the matrix action and cmake.yml, while reusable.yml is split into them.
 #
-#   core-config  the matrix action: a job each of Linux, Windows and macOS, the hello core staged; its presets an artifact of the run
-#   core         cmake.yml over that matrix, with those presets: configure, build, stage
+#   core-config  the matrix action: a job each of Linux, Windows and macOS, hello tested and its core staged; its presets an artifact of the run
+#   core         cmake.yml over that matrix, with those presets: configure, build, stage, test
 on:
   pull_request:
   workflow_dispatch:
@@ -33,7 +33,7 @@ jobs:
               "windows-2022-x86_64-msvs-v143-release",
               "macos-26-armv8-ninja-appleclang-21-release"
             ]
-          cmake-presets: '[{"configure-preset": "module-no-tests"}]'
+          cmake-presets: '[{"configure-preset": "module", "test-preset": "module-test"}]'
           cpack-presets: >-
             [
               {
