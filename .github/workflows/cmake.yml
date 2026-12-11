@@ -1,0 +1,442 @@
+name: CMake
+
+# The CMake workflow of a project over a build matrix: each job of the matrix sets its environment up,
+# pulls in what it consumes, and runs configure, build, stage, package and test by its presets. The
+# matrix and the presets come from the matrix action (.github/actions/matrix).
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        description: >-
+          The build matrix, the output `matrix` of the matrix action, e.g.
+          {"include": [{"name": "ubuntu-24.04-x86_64-ninja-gcc-14-release",
+                        "preset": "ubuntu-24.04-x86_64-ninja-gcc-14-release", …}]}   // the action describes a job's fields
+        type: string
+        required: true
+      presets-artifact:
+        description: >-
+          The artifact holding CMakeUserPresets.json, laid into the project before configure, e.g.
+          "core-cmake-presets"    // the output presets-artifact of the matrix action; empty: the project's presets only
+        type: string
+        default: ''
+      repository:
+        description: >-
+          The repository to build, e.g.
+          "openDAQ/OpcUaModules"    // empty: the run's own, github.repository
+        type: string
+        default: ''
+      ref:
+        description: >-
+          The commit, branch or tag to build, e.g.
+          "a82fa899b78e23ddcf61975eb9255b22e713808"    // empty: the run's own, github.sha
+        type: string
+        default: ''
+      opendaq-ref:
+        description: >-
+          Written to opendaq_ref before configure, e.g.
+          "8cb3f03…"    // empty: the repository's own opendaq_ref
+        type: string
+        default: ''
+
+jobs:
+  ci:
+    if: ${{ fromJSON(inputs.matrix).include[0] != null }}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ${{ matrix.image }}
+      options: ${{ matrix.container-options }}
+    timeout-minutes: ${{ matrix.timeout-minutes }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.matrix) }}
+
+    steps:
+      - name: Bootstrap
+        if: matrix.bootstrap != ''
+        run: ${{ matrix.bootstrap }}
+
+      - name: Setup Git
+        if: matrix.image != ''
+        shell: bash
+        run: git config --global --add safe.directory '*'
+
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+
+      - name: Setup CMake
+        uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: 4.3.2
+
+      - name: Setup Ninja
+        if: matrix.generator == 'Ninja'
+        uses: seanmiddleditch/gha-setup-ninja@v6
+
+      - name: Override opendaq_ref
+        if: ${{ inputs.opendaq-ref != '' }}
+        shell: bash
+        run: echo "${{ inputs.opendaq-ref }}" > opendaq_ref
+
+      - name: Set environment
+        if: matrix.env != '{}'
+        shell: python3 {0}
+        env:
+          JOB_ENV: ${{ matrix.env }}
+        run: |
+          import json, os
+
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.writelines(f"{k}={v}\n" for k, v in json.loads(os.environ["JOB_ENV"]).items())
+
+      - name: Setup PPA repositories
+        if: matrix.cmd-install-ppas != ''
+        run: ${{ matrix.cmd-install-ppas }}
+
+      - name: Install dependencies (apt)
+        if: matrix.cmd-install-apt != ''
+        run: ${{ matrix.cmd-install-apt }}
+
+      - name: Install dependencies (yum)
+        if: matrix.cmd-install-yum != ''
+        run: ${{ matrix.cmd-install-yum }}
+
+      - name: Install dependencies (brew)
+        if: matrix.cmd-install-brew != ''
+        run: ${{ matrix.cmd-install-brew }}
+
+      - name: Install dependencies (choco)
+        if: matrix.cmd-install-choco != ''
+        run: ${{ matrix.cmd-install-choco }}
+
+      - name: Install dependencies (winget)
+        if: matrix.cmd-install-winget != ''
+        run: ${{ matrix.cmd-install-winget }}
+
+      # vcpkg keeps every package it builds as an archive in VCPKG_DEFAULT_BINARY_CACHE and unpacks it
+      # on the next install instead of building again.
+      - name: Compute vcpkg cache key
+        id: vcpkg-key
+        if: matrix.cmd-install-vcpkg != ''
+        shell: bash
+        run: |
+          rev="$(git -C "$VCPKG_INSTALLATION_ROOT" rev-parse --short=12 HEAD 2> /dev/null || vcpkg version | sha1sum | cut -c1-12)"
+          mkdir -p build/.vcpkg
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$(pwd -W 2> /dev/null || pwd)/build/.vcpkg" >> "$GITHUB_ENV"
+          echo "key=vcpkg-1-${{ matrix.job-cache-key }}-$rev" >> "$GITHUB_OUTPUT"
+
+      - name: Restore vcpkg cache
+        id: restore-vcpkg
+        if: matrix.cmd-install-vcpkg != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: build/.vcpkg
+          key: ${{ steps.vcpkg-key.outputs.key }}
+          restore-keys: vcpkg-1-${{ matrix.job-cache-key }}-
+
+      # The installed binaries go on PATH so the tests find their DLLs.
+      - name: Install dependencies (vcpkg)
+        if: matrix.cmd-install-vcpkg != ''
+        shell: bash
+        run: |
+          ${{ matrix.cmd-install-vcpkg }}
+          echo "$VCPKG_INSTALLATION_ROOT/installed/${{ matrix.vcpkg-triplet }}/bin" >> "$GITHUB_PATH"
+
+      # Skips the save after an exact hit or when vcpkg built nothing.
+      - name: Save vcpkg cache
+        if: matrix.cmd-install-vcpkg != '' && steps.restore-vcpkg.outputs.cache-hit != 'true' && hashFiles('build/.vcpkg/**') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: build/.vcpkg
+          key: ${{ steps.vcpkg-key.outputs.key }}
+
+      - name: Setup Python (GitHub Actions)
+        if: matrix.image == '' && matrix.python-version != ''
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          architecture: ${{ matrix.python-arch }}
+
+      - name: Setup Python (ensurepip)
+        if: matrix.cmd-ensurepip != ''
+        run: ${{ matrix.cmd-ensurepip }}
+
+      - name: Install dependencies (pip)
+        if: matrix.cmd-install-pip != ''
+        run: ${{ matrix.cmd-install-pip }}
+
+      - name: Run post-package
+        if: matrix.cmd-run-post-package != ''
+        run: ${{ matrix.cmd-run-post-package }}
+
+      # the presets the matrix action wrote, uploaded by the caller; none: the project's own presets
+      - name: Download presets
+        if: inputs.presets-artifact != ''
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ inputs.presets-artifact }}
+          path: .
+
+      - name: Setup MSVC toolchain
+        if: matrix.setup-msvc-toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          toolset: ${{ matrix.msvc-toolset }}
+
+      - name: Install Intel C/C++ compiler
+        if: matrix.intel-cc-url
+        shell: python3 {0}
+        env:
+          URL:         ${{ matrix.intel-cc-url }}
+          EXTRACT_CMD: ${{ matrix.intel-cc-extract-cmd }}
+          INSTALL_CMD: ${{ matrix.intel-cc-install-cmd }}
+        run: |
+          import os, subprocess
+
+          url = os.environ["URL"]
+          installer = url.rsplit("/", 1)[-1]
+          subprocess.run(["curl", "--output", installer, "--url", url,
+                          "--retry", "5", "--retry-delay", "5", "-fSL"], check=True)
+          os.chmod(installer, 0o755)
+
+          subprocess.run(os.environ["EXTRACT_CMD"], shell=True, check=True)
+          subprocess.run(os.environ["INSTALL_CMD"], shell=True, check=True)
+
+      - name: Source environment
+        if: matrix.source-cmd
+        shell: python3 {0}
+        env:
+          SOURCE_CMD: ${{ matrix.source-cmd }}
+        run: |
+          import os, sys, json, subprocess
+
+          dump = f'"{sys.executable}" -c "import os, json; print(json.dumps(dict(os.environ)))"'
+          result = subprocess.run(f'{os.environ["SOURCE_CMD"]} && {dump}',
+                                  shell=True, capture_output=True, text=True, check=True)
+          # Last line of stdout is the JSON dump (setvars.bat may print banner before it)
+          after = json.loads(result.stdout.splitlines()[-1])
+
+          path_key = next((k for k in after if k.upper() == "PATH"), None)
+          if path_key:
+              orig = set(os.environ.get(path_key, "").split(os.pathsep))
+              updated = after[path_key].split(os.pathsep)
+              new_entries = [p for p in updated if p and p not in orig]
+              with open(os.environ["GITHUB_PATH"], "a") as f:
+                  f.writelines(f"{p}\n" for p in new_entries)
+
+          internals = {"SHLVL", "=ExitCode", "=ExitCodeAscii"}
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              for k, v in after.items():
+                  if k == path_key or not v or k.startswith("_") or k in internals:
+                      continue
+                  if os.environ.get(k) != v:
+                      f.write(f"{k}={v}\n")
+
+      - name: Download dependency stagings
+        if: matrix.consume-artifacts != '[]'
+        uses: actions/download-artifact@v7
+        with:
+          pattern: ${{ matrix.consume-pattern }}   # only this job's deps -> under build/.artifacts
+          path: build/.artifacts
+
+      - name: Extract dependency stagings
+        if: matrix.consume-artifacts != '[]'
+        shell: python3 {0}
+        env:
+          CONSUME_ARTIFACTS: ${{ matrix.consume-artifacts }}
+        run: |
+          import json, tarfile, glob, os
+          from fnmatch import fnmatch
+          arts = json.loads(os.environ["CONSUME_ARTIFACTS"])
+          # download-artifact lays each artifact into a folder of its name under
+          # build/.artifacts; an entry's tarballs, those of the artifacts its name
+          # matches, go into its own dir only. One artifact alone it lays out flat,
+          # build/.artifacts itself: it is then the one entry's
+          downloaded = sorted(os.listdir('build/.artifacts')) if os.path.isdir('build/.artifacts') else []
+          flat = downloaded and not any(fnmatch(d, a["name"]) for d in downloaded for a in arts)
+          if flat and len(arts) > 1:
+              raise SystemExit(f"::error::one artifact was downloaded flat, whose of {len(arts)} entries is unknown")
+          for a in arts:
+              os.makedirs(a["dir"], exist_ok=True)
+              folders = ['build/.artifacts'] if flat else [f'build/.artifacts/{d}' for d in downloaded if fnmatch(d, a["name"])]
+              tarballs = [t for f in folders for t in sorted(glob.glob(f'{f}/**/*.tar.gz', recursive=True))]
+              if not tarballs:
+                  # an optional dependency that resolved to nothing uploads no artifact
+                  print(f"::warning::no staging was downloaded for {a['name']}; building without it")
+              for t in tarballs:
+                  tarfile.open(t).extractall(a["dir"])
+                  print(f"extracted {t} -> {a['dir']}/")
+
+      # The exact key is only known after Configure, so both keys are the job prefix and the newest entry wins.
+      # A stale entry is fine: CMake re-fetches whatever no longer matches its pin.
+      - name: Restore externals cache
+        id: restore-externals
+        if: matrix.cache-externals != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ matrix.cache-externals }}
+            !${{ matrix.cache-externals }}/*-build
+          key: externals-1-${{ matrix.job-cache-key }}-
+          restore-keys: externals-1-${{ matrix.job-cache-key }}-
+
+      - name: Configure
+        id: configure
+        run: cmake --preset ${{ matrix.preset }}
+
+      # Hashes the git ref, URL or archive hash CMake recorded for every dependency, so the key changes exactly when a pin changes.
+      # Bump the 1 in either cache key when its directory layout changes.
+      - name: Compute externals cache key
+        id: externals-key
+        if: matrix.cache-externals != ''
+        shell: bash
+        run: |
+          hash="${{ hashFiles(format('{0}/**/*-gitclone.cmake', matrix.cache-externals), format('{0}/**/*-urlinfo.txt', matrix.cache-externals), format('{0}/**/*-hginfo.txt', matrix.cache-externals)) }}"
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+          echo "key=externals-1-${{ matrix.job-cache-key }}-$hash" >> "$GITHUB_OUTPUT"
+
+      # Saves right after Configure so the cache fills even when the build fails later. Skipped when the restored entry already has this key.
+      - name: Save externals cache
+        if: matrix.cache-externals != '' && steps.externals-key.outputs.hash != '' && steps.restore-externals.outputs.cache-matched-key != steps.externals-key.outputs.key
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ matrix.cache-externals }}
+            !${{ matrix.cache-externals }}/*-build
+          key: ${{ steps.externals-key.outputs.key }}
+
+      - name: Build
+        id: build
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Stage
+        id: stage
+        if: matrix.cmd-stage != ''
+        run: ${{ matrix.cmd-stage }}
+
+      - name: Upload staging
+        if: matrix.cmd-stage != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.staging-artifact }}
+          path: |
+            ${{ matrix.staging-dir }}
+            !${{ matrix.staging-dir }}/**/_CPack_Packages/**
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Package
+        id: package
+        if: matrix.cmd-package != ''
+        run: ${{ matrix.cmd-package }}
+
+      - name: Upload package
+        if: matrix.cmd-package != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.package-artifact }}
+          path: |
+            ${{ matrix.package-dir }}
+            !${{ matrix.package-dir }}/**/_CPack_Packages/**
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Setup GTest
+        id: setup-gtest
+        if: matrix.enable-tests
+        shell: python3 {0}
+        run: |
+          import os
+          test_results_dir = os.path.join(os.environ["GITHUB_WORKSPACE"], "build", "test-results")
+          os.makedirs(test_results_dir, exist_ok=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"test-results-dir={test_results_dir}{os.sep}\n")
+
+      - name: Test
+        id: test
+        if: matrix.enable-tests
+        env:
+          GTEST_OUTPUT: xml:${{ steps.setup-gtest.outputs.test-results-dir }}
+        run: ${{ matrix.cmd-ctest-priv }} ctest --preset ${{ matrix.preset }}
+
+      - name: Upload test results
+        if: ${{ !cancelled() && contains('success failure', steps.test.outcome) && matrix.gtest-artifact != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.gtest-artifact }}
+          path: ${{ steps.setup-gtest.outputs.test-results-dir }}
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          s() { [ "$1" = "success" ] && echo "✅" || ([ "$1" = "skipped" ] && echo "➖" || echo "❌"); }
+          emit_meta() {  # $1 = kind label, $2 = kind dir (one staging-meta.json per <name> subdir)
+            for f in "$2"/*/staging-meta.json; do
+              [ -f "$f" ] || continue
+              {
+                echo "<details><summary>📦 $1/$(basename "$(dirname "$f")")/staging-meta.json</summary>"
+                echo ""
+                echo '```json'
+                cat "$f"
+                echo ""
+                echo '```'
+                echo ""
+                echo "</details>"
+                echo ""
+              } >> "$GITHUB_STEP_SUMMARY"
+            done
+          }
+          [ -n "${{ matrix.cmd-stage }}" ] && emit_meta staging "${{ matrix.staging-dir }}"
+          [ -n "${{ matrix.cmd-package }}" ] && emit_meta package "${{ matrix.package-dir }}"
+          [ "${{ job.status }}" = "failure" ] || exit 0
+          {
+            echo "<details><summary>❌ ${{ matrix.name }}</summary>"
+            echo ""
+            echo "<details><summary>CMakeUserPresets.json</summary>"
+            echo ""
+            echo '```bash'
+            echo "cat > CMakeUserPresets.json <<'EOF'"
+            jq . CMakeUserPresets.json 2>/dev/null
+            echo "EOF"
+            echo '```'
+            echo ""
+            echo "</details>"
+            echo ""
+            echo '```bash'
+            if [ -n "${{ inputs.opendaq-ref }}" ]; then
+              echo ""
+              echo "# Override openDAQ ref:"
+              echo 'echo "${{ inputs.opendaq-ref }}" > opendaq_ref'
+            fi
+            echo ""
+            echo "# $(s ${{ steps.configure.outcome }}) Configure:"
+            echo "cmake --preset ${{ matrix.preset }}"
+            echo ""
+            echo "# $(s ${{ steps.build.outcome }}) Build:"
+            echo "cmake --build --preset ${{ matrix.preset }}"
+            if [ -n "${{ matrix.cmd-stage }}" ]; then
+              echo ""
+              echo "# $(s ${{ steps.stage.outcome }}) Stage:"
+              echo "${{ matrix.cmd-stage }}"
+            fi
+            if [ -n "${{ matrix.cmd-package }}" ]; then
+              echo ""
+              echo "# $(s ${{ steps.package.outcome }}) Package:"
+              echo "${{ matrix.cmd-package }}"
+            fi
+            echo ""
+            if [ "${{ steps.test.outcome }}" = "skipped" ]; then
+              echo "# $(s ${{ steps.test.outcome }}) Test skipped"
+            else
+              echo "# $(s ${{ steps.test.outcome }}) Test:"
+              echo "ctest --preset ${{ matrix.preset }}"
+            fi
+            echo '```'
+            echo ""
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
