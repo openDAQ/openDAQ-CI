@@ -103,6 +103,7 @@ jobs:
               "cc": None,
               "cxx": None,
               "env": {},
+              "path": [],
               "cmd-sudo": None,
               "cmd-apt-envs": ["DEBIAN_FRONTEND=noninteractive", "TZ=Etc/UTC"],
               "cmd-brew-envs": [],
@@ -210,10 +211,14 @@ jobs:
 
           # --- macOS configs ---
 
+          # mono-mdk, the Mono .pkg, for both archs: Homebrew builds no bottles for Intel macOS,
+          # and `brew install mono` there builds llvm from source. The .pkg puts mono on PATH
+          # only through /etc/paths.d, which job steps do not read.
           _macos_ninja = {
               **_base,
               "package-managers": ["brew", "pip"],
-              "brew-install-default": ["mono"],
+              "brew-install-default": ["mono-mdk"],
+              "path": ["/Library/Frameworks/Mono.framework/Versions/Current/Commands"],
               "generator": "Ninja",
               "cmd-sudo": "sudo",
               "fmt-pip-install": "python{ver}{arch} -m pip install --break-system-packages {pkgs}",
@@ -532,6 +537,7 @@ jobs:
                   "cc": cc,
                   "cxx": cxx,
                   "env": json.dumps(cfg.get("env") or {}),
+                  "path": json.dumps(cfg.get("path") or []),
                   "build-type": build_type,
                   "timeout-minutes": timeout_minutes,
                   "setup-msvc-toolchain": setup_msvc_toolchain,
@@ -756,13 +762,18 @@ jobs:
         run: echo "${{ inputs.opendaq-ref }}" > opendaq_ref
 
       - name: Set environment
-        if: matrix.env != '{}'
+        if: matrix.env != '{}' || matrix.path != '[]'
         shell: python3 {0}
+        env:
+          MATRIX_ENV: ${{ matrix.env }}
+          MATRIX_PATH: ${{ matrix.path }}
         run: |
           import json, os
 
           with open(os.environ["GITHUB_ENV"], "a") as f:
-              f.writelines(f"{k}={v}\n" for k, v in json.loads(r'''${{ matrix.env }}''').items())
+              f.writelines(f"{k}={v}\n" for k, v in json.loads(os.environ["MATRIX_ENV"]).items())
+          with open(os.environ["GITHUB_PATH"], "a") as f:
+              f.writelines(f"{p}\n" for p in json.loads(os.environ["MATRIX_PATH"]))
 
       - name: Setup PPA repositories
         if: matrix.cmd-install-ppas != ''
