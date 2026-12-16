@@ -97,6 +97,7 @@ outputs:
         "container-options": "", "bootstrap": "apt-get update && …",
         "timeout-minutes": 120,
         "env": "{}",                                             // the job's environment, as JSON
+        "path": "[]",                                            // directories added to PATH, as JSON
         "generator": "Ninja",                                    // Ninja set up when Ninja
         "setup-msvc-toolchain": false, "msvc-toolset": "",       // msvc-dev-cmd
         "intel-cc-url": "", "intel-cc-extract-cmd": "", "intel-cc-install-cmd": "", "source-cmd": "",
@@ -203,6 +204,7 @@ runs:
             "cc": None,
             "cxx": None,
             "env": {},
+            "path": [],
             "cmd-sudo": None,
             "cmd-apt-envs": ["DEBIAN_FRONTEND=noninteractive", "TZ=Etc/UTC"],
             "cmd-brew-envs": [],
@@ -310,10 +312,14 @@ runs:
 
         # --- macOS configs ---
 
+        # mono-mdk, the Mono .pkg, for both archs: Homebrew builds no bottles for Intel macOS,
+        # and `brew install mono` there builds llvm from source. The .pkg puts mono on PATH
+        # only through /etc/paths.d, which job steps do not read.
         _macos_ninja = {
             **_base,
             "package-managers": ["brew", "pip"],
-            "brew-install-default": ["mono"],
+            "brew-install-default": ["mono-mdk"],
+            "path": ["/Library/Frameworks/Mono.framework/Versions/Current/Commands"],
             "generator": "Ninja",
             "cmd-sudo": "sudo",
             "fmt-pip-install": "python{ver}{arch} -m pip install --break-system-packages {pkgs}",
@@ -632,6 +638,7 @@ runs:
                 "cc": cc,
                 "cxx": cxx,
                 "env": json.dumps(cfg.get("env") or {}),
+                "path": json.dumps(cfg.get("path") or []),
                 "build-type": build_type,
                 "timeout-minutes": timeout_minutes,
                 "setup-msvc-toolchain": setup_msvc_toolchain,

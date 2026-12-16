@@ -81,15 +81,18 @@ jobs:
         run: echo "${{ inputs.opendaq-ref }}" > opendaq_ref
 
       - name: Set environment
-        if: matrix.env != '{}'
+        if: matrix.env != '{}' || matrix.path != '[]'
         shell: python3 {0}
         env:
           JOB_ENV: ${{ matrix.env }}
+          JOB_PATH: ${{ matrix.path }}
         run: |
           import json, os
 
           with open(os.environ["GITHUB_ENV"], "a") as f:
               f.writelines(f"{k}={v}\n" for k, v in json.loads(os.environ["JOB_ENV"]).items())
+          with open(os.environ["GITHUB_PATH"], "a") as f:
+              f.writelines(f"{p}\n" for p in json.loads(os.environ["JOB_PATH"]))
 
       - name: Setup PPA repositories
         if: matrix.cmd-install-ppas != ''
