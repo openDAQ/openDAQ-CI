@@ -986,6 +986,8 @@ Each side is gated by its input: no `staging-pull`, no pull; no `staging-push` o
 
 A `staging-push` entry publishes one OCI index per run at its `path`; the index lists one package per artifact matched, a package per platform. Each package is a manifest whose layer is the tarball, its annotations taken from the `staging-meta.json` in it (`com.opendaq.*`); the index carries the commit built and the commits of its dependencies.
 
+A `staging-pull` entry's artifact holds the payloads it pulled and a `manifest.json` listing them. An entry of one package also gets its `staging-meta.json` back, beside the payload, rebuilt from the package's `com.opendaq.*` annotations: the one its stage uploaded, but for empty values, which the push leaves out, and every value a string but `schema`.
+
 ```
 ghcr.io/<org>/staging/my-module                               ← path
   └─ index    run-<id>-<attempt>, idx-<sha256>
