@@ -170,10 +170,6 @@ jobs:
         if: matrix.cmd-install-pip != ''
         run: ${{ matrix.cmd-install-pip }}
 
-      - name: Run post-package
-        if: matrix.cmd-run-post-package != ''
-        run: ${{ matrix.cmd-run-post-package }}
-
       # the presets the matrix action wrote, uploaded by the caller; none: the project's own presets
       - name: Download presets
         if: inputs.presets-artifact != ''
@@ -250,7 +246,7 @@ jobs:
         env:
           CONSUME_ARTIFACTS: ${{ matrix.consume-artifacts }}
         run: |
-          import json, tarfile, glob, os
+          import json, tarfile, glob, os, shutil
           from fnmatch import fnmatch
           arts = json.loads(os.environ["CONSUME_ARTIFACTS"])
           # download-artifact lays each artifact into a folder of its name under
@@ -264,13 +260,23 @@ jobs:
           for a in arts:
               os.makedirs(a["dir"], exist_ok=True)
               folders = ['build/.artifacts'] if flat else [f'build/.artifacts/{d}' for d in downloaded if fnmatch(d, a["name"])]
-              tarballs = [t for f in folders for t in sorted(glob.glob(f'{f}/**/*.tar.gz', recursive=True))]
-              if not tarballs:
+              if not folders:
                   # an optional dependency that resolved to nothing uploads no artifact
                   print(f"::warning::no staging was downloaded for {a['name']}; building without it")
-              for t in tarballs:
-                  tarfile.open(t).extractall(a["dir"])
-                  print(f"extracted {t} -> {a['dir']}/")
+              for f in folders:
+                  tarballs = sorted(glob.glob(f'{f}/**/*.tar.gz', recursive=True))
+                  for t in tarballs:
+                      tarfile.open(t).extractall(a["dir"])
+                      print(f"extracted {t} -> {a['dir']}/")
+                  # an artifact without a tarball, e.g. an installer, is copied as it is, for the run command
+                  if not tarballs:
+                      shutil.copytree(f, a["dir"], dirs_exist_ok=True)
+                      print(f"copied {f} -> {a['dir']}/")
+
+      # After the dependency stagings, so that it can use what they hold, e.g. install a package from them
+      - name: Run post-package
+        if: matrix.cmd-run-post-package != ''
+        run: ${{ matrix.cmd-run-post-package }}
 
       # The exact key is only known after Configure, so both keys are the job prefix and the newest entry wins.
       # A stale entry is fine: CMake re-fetches whatever no longer matches its pin.
